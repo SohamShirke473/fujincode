@@ -24,6 +24,11 @@ import {
   MissingApiKeyError,
   UnknownProviderError,
 } from "./errors.ts";
+import {
+  type ModelsCache,
+  resolveProviderBaseURL,
+  stripTrailingSlash,
+} from "./models.ts";
 
 export type ApiKeySource = "override" | "config" | "env" | "none";
 
@@ -161,6 +166,7 @@ export function resolveProviderApiKey(
 function buildCustomStatus(
   custom: OpenAICompatibleProviderConfig,
   env: Record<string, string | undefined>,
+  cachedModels?: readonly string[],
 ): ProviderStatus {
   const envVars = custom.apiKeyEnvVar ? [custom.apiKeyEnvVar] : [];
   const keyInfo = resolveKeyFromSources({
@@ -171,6 +177,11 @@ function buildCustomStatus(
   const requiresApiKey = Boolean(custom.apiKeyEnvVar);
   const configured = !requiresApiKey || Boolean(keyInfo.apiKey);
 
+  const models =
+    cachedModels && cachedModels.length > 0
+      ? cachedModels
+      : (custom.models ?? (custom.defaultModel ? [custom.defaultModel] : []));
+
   return {
     id: custom.id,
     name: custom.name,
@@ -180,27 +191,48 @@ function buildCustomStatus(
     requiresApiKey,
     apiKeySource: keyInfo.source,
     envVars,
-    defaultModel: custom.defaultModel ?? custom.models?.[0],
-    models: custom.models ?? (custom.defaultModel ? [custom.defaultModel] : []),
+    defaultModel: custom.defaultModel ?? models[0],
+    models,
     baseURL: custom.baseURL,
   };
+}
+
+function getMatchingCachedModels(
+  providerId: string,
+  config: ProvidersConfig,
+  modelsCache?: ModelsCache,
+): readonly string[] | undefined {
+  const cached = modelsCache?.providers[providerId];
+  if (!cached || cached.models.length === 0) {
+    return undefined;
+  }
+  const currentBaseURL = resolveProviderBaseURL(providerId, config);
+  if (!currentBaseURL) {
+    return undefined;
+  }
+  return stripTrailingSlash(cached.baseURL) === currentBaseURL
+    ? cached.models
+    : undefined;
 }
 
 /**
  * Lists all known (built-in + preset) and custom OpenAI-compatible providers
  * along with their current BYOK configuration status.
+ * When `modelsCache` is provided, live fetched models override static defaults.
  */
 export function listProviders(
   config: ProvidersConfig = DEFAULT_PROVIDERS_CONFIG,
   env: Record<string, string | undefined> = process.env,
+  modelsCache?: ModelsCache,
 ): ProviderStatus[] {
   const statuses: ProviderStatus[] = [];
   const handled = new Set<string>();
 
   for (const entry of Object.values(PROVIDER_CATALOG)) {
+    const cachedModels = getMatchingCachedModels(entry.id, config, modelsCache);
     const customOverride = config.customProviders[entry.id];
     if (customOverride) {
-      statuses.push(buildCustomStatus(customOverride, env));
+      statuses.push(buildCustomStatus(customOverride, env, cachedModels));
       handled.add(entry.id);
       continue;
     }
@@ -212,6 +244,22 @@ export function listProviders(
       env,
     });
 
+    const hasCached = Boolean(cachedModels && cachedModels.length > 0);
+    const models = hasCached
+      ? (cachedModels as readonly string[])
+      : entry.models;
+
+    let defaultModel = providerCfg?.defaultModel ?? entry.defaultModel;
+    if (!providerCfg?.defaultModel && hasCached) {
+      const cachedSet = new Set(models);
+      if (!cachedSet.has(defaultModel)) {
+        defaultModel =
+          entry.models.find((m) => cachedSet.has(m)) ??
+          models[0] ??
+          entry.defaultModel;
+      }
+    }
+
     statuses.push({
       id: entry.id,
       name: entry.name,
@@ -221,8 +269,8 @@ export function listProviders(
       requiresApiKey: entry.requiresApiKey,
       apiKeySource: keyInfo.source,
       envVars: entry.envVars,
-      defaultModel: providerCfg?.defaultModel ?? entry.defaultModel,
-      models: entry.models,
+      defaultModel,
+      models,
       baseURL: providerCfg?.baseURL ?? entry.defaultBaseURL,
     });
     handled.add(entry.id);
@@ -230,7 +278,12 @@ export function listProviders(
 
   for (const custom of Object.values(config.customProviders)) {
     if (handled.has(custom.id)) continue;
-    statuses.push(buildCustomStatus(custom, env));
+    const cachedModels = getMatchingCachedModels(
+      custom.id,
+      config,
+      modelsCache,
+    );
+    statuses.push(buildCustomStatus(custom, env, cachedModels));
   }
 
   return statuses;
@@ -244,13 +297,14 @@ export function listProviders(
 export function resolveDefaultSelection(
   config: ProvidersConfig = DEFAULT_PROVIDERS_CONFIG,
   env: Record<string, string | undefined> = process.env,
+  modelsCache?: ModelsCache,
 ): ModelSelection | null {
-  const statuses = listProviders(config, env);
+  const statuses = listProviders(config, env, modelsCache);
 
   if (config.defaultProvider) {
     const explicit = statuses.find((s) => s.id === config.defaultProvider);
     const modelId = config.defaultModel ?? explicit?.defaultModel;
-    if (explicit && modelId) {
+    if (explicit?.configured && modelId) {
       return {
         providerId: explicit.id,
         modelId,

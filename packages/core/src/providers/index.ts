@@ -22,6 +22,18 @@ export {
   UnknownProviderError,
 } from "./errors.ts";
 export {
+  type CachedProviderModels,
+  EMPTY_MODELS_CACHE,
+  type FetchProviderModelsOptions,
+  fetchProviderModels,
+  getModelsCachePath,
+  loadModelsCache,
+  type ModelsCache,
+  ModelsCacheSchema,
+  refreshModelsCache,
+  saveModelsCache,
+} from "./models.ts";
+export {
   type ApiKeySource,
   listProviders,
   loadAndResolveModel,

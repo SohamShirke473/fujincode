@@ -1,12 +1,12 @@
-import { chmod, mkdir } from "node:fs/promises";
+import { chmod, mkdir, open, rename, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
-  BUILTIN_PROVIDER_IDS,
   type ModelSelection,
   ModelSelectionSchema,
   type OpenAICompatibleProviderConfig,
   OpenAICompatibleProviderConfigSchema,
+  PROVIDER_IDS,
   type ProvidersConfig,
   type ProvidersConfigInput,
   ProvidersConfigSchema,
@@ -14,8 +14,59 @@ import {
 import { isKnownProviderId, PROVIDER_CATALOG } from "./catalog.ts";
 import { InvalidProviderConfigError, UnknownProviderError } from "./errors.ts";
 
-const BUILTIN_SET: ReadonlySet<string> = new Set(BUILTIN_PROVIDER_IDS);
+const RESERVED_PROVIDER_IDS: ReadonlySet<string> = new Set(PROVIDER_IDS);
 const SECRET_FILE_MODE = 0o600;
+const fileLocks = new Map<string, Promise<void>>();
+
+export async function withFileLock<T>(
+  filePath: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const key = resolve(filePath);
+  const prev = fileLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const next = new Promise<void>((resolveLock) => {
+    release = resolveLock;
+  });
+  const queued = prev.then(() => next);
+  fileLocks.set(key, queued);
+
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (fileLocks.get(key) === queued) {
+      fileLocks.delete(key);
+    }
+  }
+}
+
+export async function writeFileAtomic(
+  filePath: string,
+  content: string,
+  mode?: number,
+): Promise<void> {
+  const dir = dirname(filePath);
+  await mkdir(dir, { recursive: true });
+  const tempPath = join(dir, `.tmp-${process.pid}-${crypto.randomUUID()}.json`);
+
+  try {
+    const handle = await open(tempPath, "w", mode);
+    try {
+      await handle.writeFile(content, "utf8");
+    } finally {
+      await handle.close();
+    }
+    if (mode !== undefined) {
+      await chmod(tempPath, mode);
+    }
+    await rename(tempPath, filePath);
+  } catch (error) {
+    await unlink(tempPath).catch(() => {});
+    throw error;
+  }
+}
 
 export const DEFAULT_PROVIDERS_CONFIG: ProvidersConfig =
   ProvidersConfigSchema.parse({});
@@ -73,13 +124,9 @@ export async function loadProvidersConfig(
   return parsed.data;
 }
 
-/**
- * Validates and persists provider configuration to disk with `0600` permissions
- * so API keys are readable only by the current user.
- */
-export async function saveProvidersConfig(
+async function saveProvidersConfigUnlocked(
   config: ProvidersConfigInput,
-  filePath = getProvidersConfigPath(),
+  filePath: string,
 ): Promise<ProvidersConfig> {
   const parsed = ProvidersConfigSchema.safeParse(config);
   if (!parsed.success) {
@@ -89,7 +136,10 @@ export async function saveProvidersConfig(
   }
 
   for (const [key, provider] of Object.entries(parsed.data.customProviders)) {
-    if (BUILTIN_SET.has(key) || BUILTIN_SET.has(provider.id)) {
+    if (
+      RESERVED_PROVIDER_IDS.has(key) ||
+      RESERVED_PROVIDER_IDS.has(provider.id)
+    ) {
       throw new InvalidProviderConfigError(
         `Custom provider ID "${key}" conflicts with a built-in provider.`,
         key,
@@ -103,10 +153,25 @@ export async function saveProvidersConfig(
     }
   }
 
-  await mkdir(dirname(filePath), { recursive: true });
-  await Bun.write(filePath, `${JSON.stringify(parsed.data, null, 2)}\n`);
-  await chmod(filePath, SECRET_FILE_MODE);
+  await writeFileAtomic(
+    filePath,
+    `${JSON.stringify(parsed.data, null, 2)}\n`,
+    SECRET_FILE_MODE,
+  );
   return parsed.data;
+}
+
+/**
+ * Validates and persists provider configuration to disk with `0600` permissions
+ * so API keys are readable only by the current user.
+ */
+export async function saveProvidersConfig(
+  config: ProvidersConfigInput,
+  filePath = getProvidersConfigPath(),
+): Promise<ProvidersConfig> {
+  return withFileLock(filePath, () =>
+    saveProvidersConfigUnlocked(config, filePath),
+  );
 }
 
 /**
@@ -125,31 +190,33 @@ export async function setProviderApiKey(
     );
   }
 
-  const config = await loadProvidersConfig(filePath);
+  return withFileLock(filePath, async () => {
+    const config = await loadProvidersConfig(filePath);
 
-  if (isKnownProviderId(providerId)) {
-    const existing = config.providers[providerId] ?? {};
-    config.providers[providerId] = {
-      ...existing,
-      apiKey: trimmedKey,
-    };
-    return saveProvidersConfig(config, filePath);
-  }
+    const custom = config.customProviders[providerId];
+    if (custom) {
+      config.customProviders[providerId] = {
+        ...custom,
+        apiKey: trimmedKey,
+      };
+      return saveProvidersConfigUnlocked(config, filePath);
+    }
 
-  const custom = config.customProviders[providerId];
-  if (!custom) {
+    if (isKnownProviderId(providerId)) {
+      const existing = config.providers[providerId] ?? {};
+      config.providers[providerId] = {
+        ...existing,
+        apiKey: trimmedKey,
+      };
+      return saveProvidersConfigUnlocked(config, filePath);
+    }
+
     const available = [
       ...Object.keys(PROVIDER_CATALOG),
       ...Object.keys(config.customProviders),
     ];
     throw new UnknownProviderError(providerId, available);
-  }
-
-  config.customProviders[providerId] = {
-    ...custom,
-    apiKey: trimmedKey,
-  };
-  return saveProvidersConfig(config, filePath);
+  });
 }
 
 /**
@@ -159,33 +226,35 @@ export async function removeProviderApiKey(
   providerId: string,
   filePath = getProvidersConfigPath(),
 ): Promise<ProvidersConfig> {
-  const config = await loadProvidersConfig(filePath);
+  return withFileLock(filePath, async () => {
+    const config = await loadProvidersConfig(filePath);
 
-  if (isKnownProviderId(providerId)) {
-    const existing = config.providers[providerId];
-    if (existing) {
-      const { apiKey: _removed, ...rest } = existing;
-      if (Object.keys(rest).length === 0) {
-        delete config.providers[providerId];
-      } else {
-        config.providers[providerId] = rest;
-      }
+    const custom = config.customProviders[providerId];
+    if (custom) {
+      const { apiKey: _removed, ...rest } = custom;
+      config.customProviders[providerId] = rest;
+      return saveProvidersConfigUnlocked(config, filePath);
     }
-    return saveProvidersConfig(config, filePath);
-  }
 
-  const custom = config.customProviders[providerId];
-  if (!custom) {
+    if (isKnownProviderId(providerId)) {
+      const existing = config.providers[providerId];
+      if (existing) {
+        const { apiKey: _removed, ...rest } = existing;
+        if (Object.keys(rest).length === 0) {
+          delete config.providers[providerId];
+        } else {
+          config.providers[providerId] = rest;
+        }
+      }
+      return saveProvidersConfigUnlocked(config, filePath);
+    }
+
     const available = [
       ...Object.keys(PROVIDER_CATALOG),
       ...Object.keys(config.customProviders),
     ];
     throw new UnknownProviderError(providerId, available);
-  }
-
-  const { apiKey: _removed, ...rest } = custom;
-  config.customProviders[providerId] = rest;
-  return saveProvidersConfig(config, filePath);
+  });
 }
 
 /**
@@ -208,16 +277,18 @@ export async function upsertCustomProvider(
     );
   }
 
-  if (BUILTIN_SET.has(parsed.data.id)) {
+  if (RESERVED_PROVIDER_IDS.has(parsed.data.id)) {
     throw new InvalidProviderConfigError(
       `Custom provider ID "${parsed.data.id}" is reserved for a built-in provider.`,
       parsed.data.id,
     );
   }
 
-  const config = await loadProvidersConfig(filePath);
-  config.customProviders[parsed.data.id] = parsed.data;
-  return saveProvidersConfig(config, filePath);
+  return withFileLock(filePath, async () => {
+    const config = await loadProvidersConfig(filePath);
+    config.customProviders[parsed.data.id] = parsed.data;
+    return saveProvidersConfigUnlocked(config, filePath);
+  });
 }
 
 /**
@@ -227,15 +298,17 @@ export async function removeCustomProvider(
   providerId: string,
   filePath = getProvidersConfigPath(),
 ): Promise<ProvidersConfig> {
-  const config = await loadProvidersConfig(filePath);
-  delete config.customProviders[providerId];
+  return withFileLock(filePath, async () => {
+    const config = await loadProvidersConfig(filePath);
+    delete config.customProviders[providerId];
 
-  if (config.defaultProvider === providerId) {
-    delete config.defaultProvider;
-    delete config.defaultModel;
-  }
+    if (config.defaultProvider === providerId) {
+      delete config.defaultProvider;
+      delete config.defaultModel;
+    }
 
-  return saveProvidersConfig(config, filePath);
+    return saveProvidersConfigUnlocked(config, filePath);
+  });
 }
 
 /**
@@ -252,17 +325,19 @@ export async function setDefaultModelSelection(
     );
   }
 
-  const config = await loadProvidersConfig(filePath);
-  const { providerId, modelId } = parsed.data;
-  if (!isKnownProviderId(providerId) && !config.customProviders[providerId]) {
-    const available = [
-      ...Object.keys(PROVIDER_CATALOG),
-      ...Object.keys(config.customProviders),
-    ];
-    throw new UnknownProviderError(providerId, available);
-  }
+  return withFileLock(filePath, async () => {
+    const config = await loadProvidersConfig(filePath);
+    const { providerId, modelId } = parsed.data;
+    if (!isKnownProviderId(providerId) && !config.customProviders[providerId]) {
+      const available = [
+        ...Object.keys(PROVIDER_CATALOG),
+        ...Object.keys(config.customProviders),
+      ];
+      throw new UnknownProviderError(providerId, available);
+    }
 
-  config.defaultProvider = providerId;
-  config.defaultModel = modelId;
-  return saveProvidersConfig(config, filePath);
+    config.defaultProvider = providerId;
+    config.defaultModel = modelId;
+    return saveProvidersConfigUnlocked(config, filePath);
+  });
 }
