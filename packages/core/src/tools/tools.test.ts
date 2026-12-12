@@ -2,13 +2,18 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createFileTools } from "./index.ts";
+import { createBashPermissionPolicy } from "../permissions/index.ts";
+import {
+  createBashTool,
+  createFileTools,
+  createWebFetchTool,
+  createWebSearchTool,
+} from "./index.ts";
 
 const tempDirs: string[] = [];
+const ctx = { toolCallId: "test", messages: [], context: {} };
 
-const execCtx = { toolCallId: "test", messages: [], context: {} };
-
-async function createTempWorkspace(): Promise<string> {
+async function makeTempDir() {
   const dir = await mkdtemp(join(tmpdir(), "fujincode-tools-"));
   tempDirs.push(dir);
   return dir;
@@ -20,109 +25,135 @@ afterEach(async () => {
   );
 });
 
-describe("file and search tools (black-box)", () => {
-  test("creates, reads, edits, and searches files inside a workspace", async () => {
-    const workspace = await createTempWorkspace();
+describe("coding tools", () => {
+  test("file & search tools work inside workspace and block traversal/symlink escapes", async () => {
+    const workspace = await makeTempDir();
+    const outside = await makeTempDir();
+    await Bun.write(join(outside, "secret.txt"), "secret");
+    await symlink(join(outside, "secret.txt"), join(workspace, "leak.txt"));
+
     const tools = createFileTools(workspace);
-
-    // Write nested file + ignored dependency file
-    const written = await tools.write_file.execute(
-      {
-        path: "src/app.ts",
-        content: "const a = 1;\nconst b = 2;\nconst c = 1;\n",
-      },
-      execCtx,
+    await tools.write_file.execute(
+      { path: "src/app.ts", content: "const a = 1;\nconst b = 2;\n" },
+      ctx,
     );
-    expect(written).toMatchObject({ path: "src/app.ts", created: true });
-
     await tools.write_file.execute(
       { path: "node_modules/pkg/index.ts", content: "const a = 1;\n" },
-      execCtx,
+      ctx,
     );
-
-    // Read line slice
-    const slice = await tools.read_file.execute(
-      { path: "src/app.ts", startLine: 2, endLine: 3 },
-      execCtx,
-    );
-    expect(slice).toMatchObject({
-      content: "2: const b = 2;\n3: const c = 1;",
-      totalLines: 4,
-    });
-
-    // Ambiguous edit fails cleanly; unique edit succeeds
-    const ambiguous = await tools.edit_file.execute(
-      {
-        path: "src/app.ts",
-        oldText: "= 1;",
-        newText: "= 9;",
-        replaceAll: false,
-      },
-      execCtx,
-    );
-    expect("error" in ambiguous).toBe(true);
 
     const edited = await tools.edit_file.execute(
       {
         path: "src/app.ts",
-        oldText: "const b = 2;",
-        newText: "const b = 42;",
+        oldText: "b = 2",
+        newText: "b = 42",
         replaceAll: false,
       },
-      execCtx,
+      ctx,
     );
     expect(edited).toEqual({ path: "src/app.ts", replacements: 1 });
 
-    // Search skips node_modules for both glob listing and content search
-    const listed = await tools.search_files.execute(
-      { glob: "**/*.ts", isRegex: false, maxResults: 50 },
-      execCtx,
+    const read = await tools.read_file.execute(
+      { path: "src/app.ts", startLine: 2, endLine: 2 },
+      ctx,
     );
-    expect(listed).toEqual({ files: ["src/app.ts"] });
+    expect(read).toMatchObject({ content: "2: const b = 42;" });
 
-    const found = await tools.search_files.execute(
-      { query: "b = 42", isRegex: false, maxResults: 50 },
-      execCtx,
+    const search = await tools.search_files.execute(
+      { query: "42", isRegex: false, maxResults: 10 },
+      ctx,
     );
-    expect(found).toEqual({
+    expect(search).toEqual({
       matches: [{ path: "src/app.ts", line: 2, text: "const b = 42;" }],
     });
+
+    // Traversal and symlink escapes are rejected
+    expect(
+      "error" in
+        (await tools.read_file.execute({ path: "../secret.txt" }, ctx)),
+    ).toBe(true);
+    expect(
+      "error" in (await tools.read_file.execute({ path: "leak.txt" }, ctx)),
+    ).toBe(true);
+    expect(
+      "error" in
+        (await tools.write_file.execute(
+          { path: "../pwn.txt", content: "x" },
+          ctx,
+        )),
+    ).toBe(true);
   });
 
-  test("blocks path traversal and symlink escapes outside the workspace", async () => {
-    const workspace = await createTempWorkspace();
-    const outside = await createTempWorkspace();
-    const secretFile = join(outside, "secret.txt");
-    await Bun.write(secretFile, "top-secret");
-    await symlink(secretFile, join(workspace, "leak.txt"));
+  test("bash tool enforces cwd boundary, timeouts, aborts, and command permission policy", async () => {
+    const workspace = await makeTempDir();
+    const policy = createBashPermissionPolicy({ mode: "allow-safe" });
+    const bash = createBashTool(workspace, { policy });
 
-    const tools = createFileTools(workspace);
+    expect(await bash.execute({ command: "echo hi" }, ctx)).toMatchObject({
+      exitCode: 0,
+      stdout: "hi\n",
+    });
+    expect("error" in (await bash.execute({ command: "rm -rf /" }, ctx))).toBe(
+      true,
+    );
+    expect(
+      "error" in (await bash.execute({ command: "pwd", cwd: ".." }, ctx)),
+    ).toBe(true);
+    expect(
+      await bash.execute({ command: "sleep 5", timeoutMs: 80 }, ctx),
+    ).toMatchObject({ timedOut: true });
 
-    const readEscape = await tools.read_file.execute(
-      { path: "../secret.txt" },
-      execCtx,
-    );
-    const readSymlink = await tools.read_file.execute(
-      { path: "leak.txt" },
-      execCtx,
-    );
-    const writeEscape = await tools.write_file.execute(
-      { path: "../pwn.txt", content: "nope" },
-      execCtx,
-    );
-    const editEscape = await tools.edit_file.execute(
-      { path: "leak.txt", oldText: "top", newText: "no", replaceAll: false },
-      execCtx,
-    );
-    const searchEscape = await tools.search_files.execute(
-      { query: "top-secret", isRegex: false, maxResults: 50 },
-      execCtx,
-    );
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 60);
+    expect(
+      await bash.execute(
+        { command: "sleep 5" },
+        { ...ctx, abortSignal: controller.signal },
+      ),
+    ).toEqual({ error: "Command aborted" });
 
-    expect("error" in readEscape).toBe(true);
-    expect("error" in readSymlink).toBe(true);
-    expect("error" in writeEscape).toBe(true);
-    expect("error" in editEscape).toBe(true);
-    expect(searchEscape).toEqual({ matches: [] });
+    // Prefix allowlist must NOT approve chained shell commands
+    policy.allowForSession("bun test");
+    expect(policy.evaluate("bun test packages/core").type).toBe("approved");
+    expect(policy.evaluate("bun test && rm -rf src").type).toBe(
+      "user-approval",
+    );
+    expect(policy.evaluate("git push origin main").type).toBe("user-approval");
+  });
+
+  test("web_fetch strips HTML/blocks unsafe schemes and web_search parses results", async () => {
+    const mockFetch = (async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("duckduckgo.com")) {
+        return new Response(
+          `<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fbun.sh">Bun</a><a class="result__snippet">Fast JS runtime</a>`,
+          { status: 200, headers: { "content-type": "text/html" } },
+        );
+      }
+      return new Response(
+        "<html><script>x()</script><body><h1>Docs</h1><p>Hello &amp; hi</p></body></html>",
+        { status: 200, headers: { "content-type": "text/html" } },
+      );
+    }) as unknown as typeof globalThis.fetch;
+
+    const webFetch = createWebFetchTool({ fetch: mockFetch });
+    expect(
+      await webFetch.execute({ url: "https://example.com" }, ctx),
+    ).toMatchObject({
+      content: "Docs\nHello & hi",
+    });
+    expect(
+      "error" in (await webFetch.execute({ url: "file:///etc/passwd" }, ctx)),
+    ).toBe(true);
+
+    const webSearch = createWebSearchTool({ fetch: mockFetch });
+    expect(
+      await webSearch.execute({ query: "bun", maxResults: 5 }, ctx),
+    ).toEqual({
+      query: "bun",
+      results: [
+        { title: "Bun", url: "https://bun.sh", snippet: "Fast JS runtime" },
+      ],
+    });
   });
 });

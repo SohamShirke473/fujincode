@@ -5,6 +5,7 @@
   "private": true,
   "exports": {
     ".": "./src/index.ts",
+    "./agent": "./src/agent/index.ts",
     "./permissions": "./src/permissions/index.ts",
     "./providers": "./src/providers/index.ts",
     "./tools": "./src/tools/index.ts"
