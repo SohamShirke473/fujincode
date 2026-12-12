@@ -11,12 +11,12 @@ export interface ProvidersProps {
 
 export function Providers({ children, preferencesPath }: ProvidersProps) {
   return (
-    <KeyboardLayerProvider>
-      <ThemeProvider preferencesPath={preferencesPath}>
+    <ThemeProvider preferencesPath={preferencesPath}>
+      <KeyboardLayerProvider>
         <ToastProvider>
           <DialogProvider>{children}</DialogProvider>
         </ToastProvider>
-      </ThemeProvider>
-    </KeyboardLayerProvider>
+      </KeyboardLayerProvider>
+    </ThemeProvider>
   );
 }
