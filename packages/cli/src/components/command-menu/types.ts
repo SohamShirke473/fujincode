@@ -6,6 +6,9 @@ export type CommandContext = {
   openHelp: () => void;
   openStatus: () => void;
   openTheme: () => void;
+  openHistory: () => void;
+  openModel: () => void;
+  openSettings: () => void;
   exit: () => void;
 };
 

@@ -15,6 +15,9 @@
     "packages/cli": {
       "name": "@fujincode/cli",
       "dependencies": {
+        "@fujincode/core": "workspace:*",
+        "@fujincode/db": "workspace:*",
+        "@fujincode/shared": "workspace:*",
         "@opentui/core": "^0.9.13",
         "@opentui/react": "^0.9.13",
         "react": "^19.3.1",

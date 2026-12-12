@@ -25,7 +25,7 @@ test("opens dialog, closes on Escape, and updates keyboard layer", async () => {
   const apisRef: { current: HarnessApis | null } = { current: null };
 
   const setup = await testRender(
-    <Providers>
+    <Providers dbPath=":memory:">
       <DialogHarness
         onReady={(ready) => {
           apisRef.current = ready;
@@ -80,7 +80,7 @@ test("Ctrl+C dismisses open dialog before exiting", async () => {
   const apisRef: { current: HarnessApis | null } = { current: null };
 
   const setup = await testRender(
-    <Providers>
+    <Providers dbPath=":memory:">
       <DialogHarness
         onReady={(ready) => {
           apisRef.current = ready;
@@ -121,7 +121,7 @@ test("keyboard layer responder chain respects stack order", async () => {
   const apisRef: { current: HarnessApis | null } = { current: null };
 
   const setup = await testRender(
-    <Providers>
+    <Providers dbPath=":memory:">
       <DialogHarness
         onReady={(ready) => {
           apisRef.current = ready;

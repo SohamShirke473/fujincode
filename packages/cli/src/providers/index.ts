@@ -1,4 +1,10 @@
 export {
+  type AppContextValue,
+  AppProvider,
+  type AppProviderProps,
+  useApp,
+} from "./AppProvider.tsx";
+export {
   type DialogContextValue,
   DialogProvider,
   type DialogProviderProps,

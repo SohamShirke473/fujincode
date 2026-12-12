@@ -9,12 +9,14 @@ const COMMAND_MENU_LAYER_ID = "command-menu";
 export interface UseCommandMenuOptions {
   commands?: Command[];
   context: CommandContext;
+  disabled?: boolean;
   onExecuted?: () => void;
 }
 
 export function useCommandMenu({
   commands = COMMANDS,
   context,
+  disabled = false,
   onExecuted,
 }: UseCommandMenuOptions) {
   const [isOpen, setIsOpen] = useState(false);
@@ -38,17 +40,26 @@ export function useCommandMenu({
     setSelectedIndex(0);
   }, []);
 
-  const handleInputChange = useCallback((text: string) => {
-    if (text.startsWith("/") && !/\s/.test(text)) {
-      setIsOpen(true);
-      setQuery(text.slice(1));
-      setSelectedIndex(0);
-    } else {
-      setIsOpen(false);
-      setQuery("");
-      setSelectedIndex(0);
+  useEffect(() => {
+    if (disabled && isOpen) {
+      close();
     }
-  }, []);
+  }, [disabled, isOpen, close]);
+
+  const handleInputChange = useCallback(
+    (text: string) => {
+      if (!disabled && text.startsWith("/") && !/\s/.test(text)) {
+        setIsOpen(true);
+        setQuery(text.slice(1));
+        setSelectedIndex(0);
+      } else {
+        setIsOpen(false);
+        setQuery("");
+        setSelectedIndex(0);
+      }
+    },
+    [disabled],
+  );
 
   const executeCommand = useCallback(
     async (command: Command) => {

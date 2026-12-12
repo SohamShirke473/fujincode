@@ -16,6 +16,9 @@
     "typescript": "^7.0.2"
   },
   "dependencies": {
+    "@fujincode/core": "workspace:*",
+    "@fujincode/db": "workspace:*",
+    "@fujincode/shared": "workspace:*",
     "@opentui/core": "^0.9.13",
     "@opentui/react": "^0.9.13",
     "react": "^19.3.1",
