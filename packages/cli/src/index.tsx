@@ -12,6 +12,7 @@ import {
 } from "./components/command-menu/index.ts";
 import { Header } from "./components/Header.tsx";
 import { StatusBar } from "./components/StatusBar.tsx";
+import { Providers, useToast } from "./providers/index.ts";
 
 interface Message {
   id: string;
@@ -20,15 +21,22 @@ interface Message {
 
 function App() {
   const renderer = useRenderer();
+  const toast = useToast();
   const textareaRef = useRef<TextareaRenderable>(null);
   const [messages, setMessages] = useState<Message[]>([]);
 
   const commandContext = useMemo<CommandContext>(
     () => ({
-      newConversation: () => setMessages([]),
+      newConversation: () => {
+        setMessages([]);
+        toast.show({
+          message: "Started a new conversation",
+          variant: "success",
+        });
+      },
       exit: () => renderer.destroy(),
     }),
-    [renderer],
+    [renderer, toast],
   );
 
   const commandMenu = useCommandMenu({
@@ -100,4 +108,8 @@ function App() {
 }
 
 const renderer = await createCliRenderer();
-createRoot(renderer).render(<App />);
+createRoot(renderer).render(
+  <Providers>
+    <App />
+  </Providers>,
+);
