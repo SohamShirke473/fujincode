@@ -145,18 +145,28 @@ function App() {
 
   return (
     <box flexDirection="column" width="100%" height="100%">
-      <Header />
-      <box flexGrow={1} flexDirection="column" paddingX={1} paddingY={1}>
-        {messages.length === 0 ? (
-          <text attributes={TextAttributes.DIM}>Ready.</text>
-        ) : (
-          messages.map((msg) => (
-            <text key={msg.id} fg={colors.text}>
-              {`> ${msg.text}`}
-            </text>
-          ))
-        )}
-      </box>
+      <scrollbox
+        flexGrow={1}
+        flexBasis={0}
+        minHeight={0}
+        width="100%"
+        scrollY
+        stickyScroll
+        stickyStart="bottom"
+      >
+        <Header />
+        <box flexDirection="column" paddingX={1} paddingY={1}>
+          {messages.length === 0 ? (
+            <text attributes={TextAttributes.DIM}>Ready.</text>
+          ) : (
+            messages.map((msg) => (
+              <text key={msg.id} fg={colors.text}>
+                {`> ${msg.text}`}
+              </text>
+            ))
+          )}
+        </box>
+      </scrollbox>
       <CommandMenu
         isOpen={commandMenu.isOpen}
         commands={commandMenu.filteredCommands}
