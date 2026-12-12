@@ -34,6 +34,9 @@ export const COMMANDS: Command[] = [
     name: "mode",
     description: "Switch between build and plan modes",
     value: "/mode",
+    action: (ctx) => {
+      ctx.cycleAgent();
+    },
   },
   {
     name: "compact",
