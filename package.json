@@ -11,6 +11,8 @@
     "dev:cli": "bun run --cwd packages/cli dev",
     "start": "bun run --cwd packages/cli start",
     "build": "bun run --workspaces --if-present build",
+    "build:bin": "bun run scripts/build-bin.ts",
+    "install:local": "bun run scripts/install-local.ts",
     "test": "bun test",
     "typecheck": "bun check && bun run --workspaces typecheck",
     "lint": "biome lint .",

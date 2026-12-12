@@ -1,0 +1,242 @@
+#!/usr/bin/env bun
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+} from "node:fs";
+import { dirname, join, resolve } from "node:path";
+
+type BunCompileTarget =
+  | "bun-darwin-arm64"
+  | "bun-darwin-x64"
+  | "bun-linux-x64"
+  | "bun-linux-arm64"
+  | "bun-linux-x64-musl"
+  | "bun-linux-arm64-musl"
+  | "bun-windows-x64";
+
+interface TargetSpec {
+  readonly id: string;
+  readonly bunTarget: BunCompileTarget;
+  readonly opentuiPkg: string;
+  readonly binaryName: string;
+  readonly libc?: "glibc" | "musl";
+}
+
+const TARGETS: Record<string, TargetSpec> = {
+  "darwin-arm64": {
+    id: "darwin-arm64",
+    bunTarget: "bun-darwin-arm64",
+    opentuiPkg: "@opentui/core-darwin-arm64",
+    binaryName: "fujin",
+  },
+  "darwin-x64": {
+    id: "darwin-x64",
+    bunTarget: "bun-darwin-x64",
+    opentuiPkg: "@opentui/core-darwin-x64",
+    binaryName: "fujin",
+  },
+  "linux-x64": {
+    id: "linux-x64",
+    bunTarget: "bun-linux-x64",
+    opentuiPkg: "@opentui/core-linux-x64",
+    binaryName: "fujin",
+    libc: "glibc",
+  },
+  "linux-arm64": {
+    id: "linux-arm64",
+    bunTarget: "bun-linux-arm64",
+    opentuiPkg: "@opentui/core-linux-arm64",
+    binaryName: "fujin",
+    libc: "glibc",
+  },
+  "linux-x64-musl": {
+    id: "linux-x64-musl",
+    bunTarget: "bun-linux-x64-musl",
+    opentuiPkg: "@opentui/core-linux-x64-musl",
+    binaryName: "fujin",
+    libc: "musl",
+  },
+  "linux-arm64-musl": {
+    id: "linux-arm64-musl",
+    bunTarget: "bun-linux-arm64-musl",
+    opentuiPkg: "@opentui/core-linux-arm64-musl",
+    binaryName: "fujin",
+    libc: "musl",
+  },
+  "windows-x64": {
+    id: "windows-x64",
+    bunTarget: "bun-windows-x64",
+    opentuiPkg: "@opentui/core-win32-x64",
+    binaryName: "fujin.exe",
+  },
+};
+
+const REPO_ROOT = resolve(import.meta.dir, "..");
+const ENTRYPOINT = join(REPO_ROOT, "packages", "cli", "src", "index.tsx");
+
+function detectHostTargetId(): string {
+  const platform =
+    process.platform === "win32"
+      ? "windows"
+      : process.platform === "darwin"
+        ? "darwin"
+        : "linux";
+  const arch = process.arch === "arm64" ? "arm64" : "x64";
+  const libcSuffix =
+    platform === "linux" && process.env.OPENTUI_LIBC === "musl" ? "-musl" : "";
+  return `${platform}-${arch}${libcSuffix}`;
+}
+
+function findOpentuiNativeDir(pkgName: string): string | null {
+  try {
+    const pkgJsonPath = Bun.resolveSync(
+      `${pkgName}/package.json`,
+      join(REPO_ROOT, "packages", "cli"),
+    );
+    return dirname(pkgJsonPath);
+  } catch {
+    // Fallback: scan Bun's cache directory
+    const bunStore = join(REPO_ROOT, "node_modules", ".bun");
+    if (!existsSync(bunStore)) return null;
+    const prefix = `${pkgName.replace("/", "+")}@`;
+    const match = readdirSync(bunStore).find((name) => name.startsWith(prefix));
+    if (!match) return null;
+    const candidate = join(
+      bunStore,
+      match,
+      "node_modules",
+      ...pkgName.split("/"),
+    );
+    return existsSync(candidate) ? candidate : null;
+  }
+}
+
+function copyOpentuiNotices(spec: TargetSpec, destDir: string): void {
+  const nativeDir = findOpentuiNativeDir(spec.opentuiPkg);
+  if (!nativeDir) return;
+  for (const filename of ["LICENSE-FFMPEG", "FFMPEG-SOURCE.md"]) {
+    const src = join(nativeDir, filename);
+    if (existsSync(src)) {
+      copyFileSync(src, join(destDir, filename));
+    }
+  }
+}
+
+export async function buildBinary(options: {
+  targetId?: string;
+  outfile?: string;
+  releaseLayout?: boolean;
+}): Promise<{ outfile: string; outdir: string; spec: TargetSpec }> {
+  const targetId = options.targetId ?? detectHostTargetId();
+  const spec = TARGETS[targetId];
+  if (!spec) {
+    throw new Error(
+      `Unsupported target "${targetId}". Supported targets: ${Object.keys(TARGETS).join(", ")}`,
+    );
+  }
+
+  const outdir = options.releaseLayout
+    ? join(REPO_ROOT, "dist", "release", `fujin-${spec.id}`)
+    : join(REPO_ROOT, "dist", "bin");
+  mkdirSync(outdir, { recursive: true });
+
+  const outfile = options.outfile ?? join(outdir, spec.binaryName);
+
+  const define: Record<string, string> = {};
+  if (spec.libc) {
+    define["process.env.OPENTUI_LIBC"] = JSON.stringify(spec.libc);
+  }
+
+  console.log(`Compiling ${spec.id} -> ${outfile}`);
+
+  const result = await Bun.build({
+    entrypoints: [ENTRYPOINT],
+    minify: true,
+    sourcemap: "none",
+    define,
+    compile: {
+      target: spec.bunTarget,
+      outfile,
+    },
+  });
+
+  if (!result.success) {
+    for (const log of result.logs) {
+      console.error(log);
+    }
+    throw new Error(`Failed to compile binary for ${spec.id}`);
+  }
+
+  if (process.platform !== "win32" && !outfile.endsWith(".exe")) {
+    chmodSync(outfile, 0o755);
+  }
+
+  if (options.releaseLayout) {
+    copyOpentuiNotices(spec, outdir);
+  }
+
+  return { outfile, outdir, spec };
+}
+
+async function archiveRelease(
+  outdir: string,
+  targetId: string,
+): Promise<string> {
+  const releaseRoot = dirname(outdir);
+  const folderName = `fujin-${targetId}`;
+  if (targetId.startsWith("windows-")) {
+    const zipPath = join(releaseRoot, `${folderName}.zip`);
+    const proc = Bun.spawn(["zip", "-rq", zipPath, folderName], {
+      cwd: releaseRoot,
+      stdout: "inherit",
+      stderr: "inherit",
+    });
+    const code = await proc.exited;
+    if (code !== 0) {
+      throw new Error(`zip failed with exit code ${code}`);
+    }
+    return zipPath;
+  }
+
+  const tarPath = join(releaseRoot, `${folderName}.tar.gz`);
+  const proc = Bun.spawn(
+    ["tar", "-czf", tarPath, "-C", releaseRoot, folderName],
+    {
+      stdout: "inherit",
+      stderr: "inherit",
+    },
+  );
+  const code = await proc.exited;
+  if (code !== 0) {
+    throw new Error(`tar failed with exit code ${code}`);
+  }
+  return tarPath;
+}
+
+if (import.meta.main) {
+  const args = process.argv.slice(2);
+  const targetIndex = args.indexOf("--target");
+  const targetArg = targetIndex >= 0 ? args[targetIndex + 1] : undefined;
+  const buildAll = args.includes("--all");
+  const shouldArchive = args.includes("--archive");
+  const releaseLayout = buildAll || shouldArchive || Boolean(targetArg);
+
+  const targetIds = buildAll
+    ? Object.keys(TARGETS)
+    : [targetArg ?? detectHostTargetId()];
+
+  for (const targetId of targetIds) {
+    const { outfile, outdir } = await buildBinary({
+      targetId,
+      releaseLayout,
+    });
+    console.log(`Built: ${outfile}`);
+    if (shouldArchive) {
+      const archivePath = await archiveRelease(outdir, targetId);
+      console.log(`Archived: ${archivePath}`);
+    }
+  }
+}

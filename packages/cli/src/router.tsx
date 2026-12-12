@@ -32,6 +32,8 @@ export interface AppRouterOptions {
   db?: AppDatabase;
   dbPath?: string;
   workspaceRoot?: string;
+  initialProviderId?: string;
+  initialModelId?: string;
   providersConfigPath?: string;
   modelsCachePath?: string;
   env?: Record<string, string | undefined>;
@@ -47,6 +49,8 @@ export function createAppRouter(options: AppRouterOptions = {}) {
     db,
     dbPath,
     workspaceRoot,
+    initialProviderId,
+    initialModelId,
     providersConfigPath,
     modelsCachePath,
     env,
@@ -66,6 +70,8 @@ export function createAppRouter(options: AppRouterOptions = {}) {
             db={db}
             dbPath={dbPath}
             workspaceRoot={workspaceRoot}
+            initialProviderId={initialProviderId}
+            initialModelId={initialModelId}
             providersConfigPath={providersConfigPath}
             modelsCachePath={modelsCachePath}
             env={env}

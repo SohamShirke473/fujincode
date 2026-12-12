@@ -66,6 +66,8 @@ export interface AppProviderProps {
   db?: AppDatabase;
   dbPath?: string;
   workspaceRoot?: string;
+  initialProviderId?: string;
+  initialModelId?: string;
   providersConfigPath?: string;
   modelsCachePath?: string;
   env?: Record<string, string | undefined>;
@@ -98,6 +100,8 @@ export function AppProvider({
   db: externalDb,
   dbPath,
   workspaceRoot: initialWorkspace,
+  initialProviderId,
+  initialModelId,
   providersConfigPath,
   modelsCachePath,
   env = process.env,
@@ -150,15 +154,18 @@ export function AppProvider({
   const [modelsCache, setModelsCache] =
     useState<ModelsCache>(EMPTY_MODELS_CACHE);
   const [isRefreshingModels, setIsRefreshingModels] = useState(false);
+  const hasExplicitModel = Boolean(initialProviderId && initialModelId);
   const [providerId, setProviderId] = useState<string>(
-    initialSelection.providerId,
+    initialProviderId ?? initialSelection.providerId,
   );
-  const [modelId, setModelId] = useState<string>(initialSelection.modelId);
+  const [modelId, setModelId] = useState<string>(
+    initialModelId ?? initialSelection.modelId,
+  );
   const providerIdRef = useRef(providerId);
   providerIdRef.current = providerId;
   const modelIdRef = useRef(modelId);
   modelIdRef.current = modelId;
-  const userSelectedRef = useRef(false);
+  const userSelectedRef = useRef(hasExplicitModel);
   const configRef = useRef<ProvidersConfig>(DEFAULT_PROVIDERS_CONFIG);
   const cacheRef = useRef<ModelsCache>(EMPTY_MODELS_CACHE);
   const configVersionRef = useRef(0);
