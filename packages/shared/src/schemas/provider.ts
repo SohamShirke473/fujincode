@@ -38,9 +38,21 @@ export const ProviderKindSchema = z.enum([
 ]);
 export type ProviderKind = z.infer<typeof ProviderKindSchema>;
 
+const HttpUrlSchema = z.url().refine(
+  (value) => {
+    try {
+      const protocol = new URL(value).protocol;
+      return protocol === "http:" || protocol === "https:";
+    } catch {
+      return false;
+    }
+  },
+  { message: "Base URL must use http:// or https://" },
+);
+
 export const BuiltInProviderConfigSchema = z.object({
-  apiKey: z.string().min(1).optional(),
-  baseURL: z.url().optional(),
+  apiKey: z.string().trim().min(1).optional(),
+  baseURL: HttpUrlSchema.optional(),
   headers: z.record(z.string(), z.string()).optional(),
   defaultModel: z.string().min(1).optional(),
 });
@@ -50,8 +62,8 @@ export const OpenAICompatibleProviderConfigSchema = z.object({
   id: CustomProviderIdSchema,
   type: z.literal("openai-compatible").default("openai-compatible"),
   name: z.string().min(1),
-  baseURL: z.url(),
-  apiKey: z.string().min(1).optional(),
+  baseURL: HttpUrlSchema,
+  apiKey: z.string().trim().min(1).optional(),
   apiKeyEnvVar: z.string().min(1).optional(),
   headers: z.record(z.string(), z.string()).optional(),
   defaultModel: z.string().min(1).optional(),

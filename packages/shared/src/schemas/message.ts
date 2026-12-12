@@ -36,14 +36,22 @@ export const ToolStateSchema = z.enum([
 ]);
 export type ToolState = z.infer<typeof ToolStateSchema>;
 
+export const ProviderMetadataSchema = z.record(
+  z.string(),
+  z.record(z.string(), z.unknown()),
+);
+export type MessageProviderMetadata = z.infer<typeof ProviderMetadataSchema>;
+
 export const TextPartSchema = z.object({
   type: z.literal("text"),
   text: z.string(),
+  providerMetadata: ProviderMetadataSchema.optional(),
 });
 
 export const ReasoningPartSchema = z.object({
   type: z.literal("reasoning"),
   text: z.string(),
+  providerMetadata: ProviderMetadataSchema.optional(),
 });
 
 export const ToolCallPartSchema = z.object({
@@ -52,6 +60,7 @@ export const ToolCallPartSchema = z.object({
   toolName: z.string().min(1),
   state: ToolStateSchema.default("input-available"),
   input: z.unknown(),
+  providerMetadata: ProviderMetadataSchema.optional(),
 });
 
 export const ToolResultPartSchema = z.object({

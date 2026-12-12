@@ -58,3 +58,17 @@ test("rejects symlinks pointing outside workspace", async () => {
 
   expect(await isWithinWorkspace(rootDir, "escape.txt")).toBe(false);
 });
+
+test("rejects dangling symlinks targeting outside workspace and allows '..'-prefixed local names", async () => {
+  const canonicalRoot = await resolveWorkspaceRoot(rootDir);
+  const danglingOutside = join(rootDir, "dangling-escape.txt");
+  await symlink(join(outsideDir, "future-secret.txt"), danglingOutside);
+
+  await expect(
+    resolveWorkspacePath(rootDir, "dangling-escape.txt"),
+  ).rejects.toBeInstanceOf(WorkspaceBoundaryError);
+  expect(await isWithinWorkspace(rootDir, "dangling-escape.txt")).toBe(false);
+
+  const dotDotFile = await resolveWorkspacePath(rootDir, "..env");
+  expect(dotDotFile).toBe(join(canonicalRoot, "..env"));
+});
