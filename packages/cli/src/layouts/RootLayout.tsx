@@ -7,6 +7,8 @@ export interface RootLayoutProps {
   db?: AppDatabase;
   dbPath?: string;
   workspaceRoot?: string;
+  initialProviderId?: string;
+  initialModelId?: string;
   providersConfigPath?: string;
   modelsCachePath?: string;
   env?: Record<string, string | undefined>;
@@ -17,6 +19,8 @@ export function RootLayout({
   db,
   dbPath,
   workspaceRoot,
+  initialProviderId,
+  initialModelId,
   providersConfigPath,
   modelsCachePath,
   env,
@@ -27,6 +31,8 @@ export function RootLayout({
       db={db}
       dbPath={dbPath}
       workspaceRoot={workspaceRoot}
+      initialProviderId={initialProviderId}
+      initialModelId={initialModelId}
       providersConfigPath={providersConfigPath}
       modelsCachePath={modelsCachePath}
       env={env}
