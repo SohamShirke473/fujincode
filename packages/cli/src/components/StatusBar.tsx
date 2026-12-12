@@ -1,10 +1,24 @@
 import { TextAttributes } from "@opentui/core";
+import {
+  AGENTS,
+  type AgentId,
+  DEFAULT_AGENT,
+  DEFAULT_MODEL,
+} from "../chat/types.ts";
 import { useTheme } from "../providers/index.ts";
+import { Spinner } from "./chat/Spinner.tsx";
 
-const MODEL_NAME = "claude-sonnet-4";
-const MODE = "build";
+export interface StatusBarProps {
+  isLoading?: boolean;
+  agent?: AgentId;
+  model?: string;
+}
 
-export function StatusBar() {
+export function StatusBar({
+  isLoading = false,
+  agent = DEFAULT_AGENT,
+  model = DEFAULT_MODEL,
+}: StatusBarProps) {
   const { theme, colors } = useTheme();
 
   return (
@@ -12,28 +26,46 @@ export function StatusBar() {
       width="100%"
       paddingX={1}
       flexDirection="row"
-      justifyContent="flex-start"
-      gap={2}
+      justifyContent="space-between"
       alignItems="center"
     >
-      <text attributes={TextAttributes.DIM}>
-        {"mode: "}
-        <span attributes={TextAttributes.BOLD} fg={colors.accent}>
-          {MODE}
-        </span>
-      </text>
-      <text attributes={TextAttributes.DIM}>
-        {"model: "}
-        <span attributes={TextAttributes.BOLD} fg={colors.text}>
-          {MODEL_NAME}
-        </span>
-      </text>
-      <text attributes={TextAttributes.DIM}>
-        {"theme: "}
-        <span attributes={TextAttributes.BOLD} fg={colors.accentMuted}>
-          {theme.name}
-        </span>
-      </text>
+      <box flexDirection="row" gap={2} alignItems="center">
+        {isLoading ? (
+          <Spinner active label="Thinking..." />
+        ) : (
+          <>
+            <text attributes={TextAttributes.DIM}>
+              {"model: "}
+              <span attributes={TextAttributes.BOLD} fg={colors.text}>
+                {model}
+              </span>
+            </text>
+            <text attributes={TextAttributes.DIM}>
+              {"theme: "}
+              <span attributes={TextAttributes.BOLD} fg={colors.accentMuted}>
+                {theme.name}
+              </span>
+            </text>
+          </>
+        )}
+      </box>
+      <box flexDirection="row" gap={1} alignItems="center">
+        <text fg={colors.textMuted} attributes={TextAttributes.DIM}>
+          tab
+        </text>
+        {AGENTS.map((item) => {
+          const isActive = item.id === agent;
+          return (
+            <text
+              key={item.id}
+              fg={isActive ? colors.accent : colors.textMuted}
+              attributes={isActive ? TextAttributes.BOLD : TextAttributes.DIM}
+            >
+              {isActive ? `[${item.label}]` : item.label}
+            </text>
+          );
+        })}
+      </box>
     </box>
   );
 }
