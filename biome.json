@@ -7,7 +7,7 @@
   },
   "files": {
     "ignoreUnknown": false,
-    "includes": ["**", "!AGENTS.md", "!.agents"]
+    "includes": ["**", "!AGENTS.md", "!.agents", "!packages/db/drizzle"]
   },
   "formatter": {
     "enabled": true,

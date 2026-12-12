@@ -1,0 +1,26 @@
+{
+  "name": "@fujincode/db",
+  "module": "src/index.ts",
+  "type": "module",
+  "private": true,
+  "exports": {
+    ".": "./src/index.ts",
+    "./schema": "./src/schema.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "bun test",
+    "db:generate": "bun --bun drizzle-kit generate",
+    "db:migrate": "bun --bun drizzle-kit migrate",
+    "db:push": "bun --bun drizzle-kit push",
+    "db:studio": "bun --bun drizzle-kit studio"
+  },
+  "dependencies": {
+    "@fujincode/shared": "workspace:*",
+    "drizzle-orm": "^1.0.0-rc.6"
+  },
+  "devDependencies": {
+    "drizzle-kit": "^1.0.0-rc.6",
+    "typescript": "^7.0.2"
+  }
+}
