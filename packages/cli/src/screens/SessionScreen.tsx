@@ -1,44 +1,95 @@
+import {
+  type AgentTurnEvent,
+  type ApprovalDecision,
+  type BashPermissionPolicy,
+  createBashPermissionPolicy,
+  generateSessionTitle,
+  type PendingApproval,
+  resolveModel,
+} from "@fujincode/core";
+import {
+  addMessage,
+  createSession,
+  getSessionById,
+  listMessagesBySession,
+  updateMessage,
+  updateSession,
+} from "@fujincode/db";
 import { useKeyboard } from "@opentui/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router";
 import {
-  type ChatMessage,
+  applyTurnEventToParts,
   DEFAULT_AGENT,
-  DEFAULT_MODEL,
-  defaultMessageResponder,
-  type MessageResponder,
+  defaultStreamResponder,
+  deriveSessionTitle,
+  type LanguageModel,
+  type Message,
+  type MessagePart,
+  type MessageStatus,
   type SessionLocationState,
+  type StreamResponder,
 } from "../chat/types.ts";
 import { ChatArea, InputBar } from "../components/chat/index.ts";
+import { BashApprovalDialog } from "../components/dialog/index.ts";
 import { StatusBar } from "../components/StatusBar.tsx";
 import { useAgentSwitch } from "../hooks/useAgentSwitch.ts";
 import { useAppCommands } from "../hooks/useAppCommands.tsx";
-import { useKeyboardLayer } from "../providers/index.ts";
+import { useApp, useDialog, useKeyboardLayer } from "../providers/index.ts";
 
 const GENERATION_LAYER_ID = "generation";
 
 export interface SessionScreenProps {
-  respond?: MessageResponder;
+  respond?: StreamResponder;
+  modelOverride?: LanguageModel;
+}
+
+function getActivityForEvent(event: AgentTurnEvent): string | undefined {
+  switch (event.type) {
+    case "tool-call":
+      return `Running ${event.toolName}...`;
+    case "tool-approval-request":
+      return `Awaiting approval: ${event.request.toolName}...`;
+    case "tool-result":
+      return "Thinking...";
+    case "reasoning-delta":
+      return "Reasoning...";
+    case "text-delta":
+      return "Responding...";
+    default:
+      return undefined;
+  }
 }
 
 export function SessionScreen({
-  respond = defaultMessageResponder,
+  respond = defaultStreamResponder,
+  modelOverride,
 }: SessionScreenProps) {
   const { id = "unknown" } = useParams<{ id: string }>();
   const location = useLocation();
   const navigate = useNavigate();
   const locationState = location.state as SessionLocationState | null;
+  const { db, workspaceRoot, env, providersConfig, providerId, modelId } =
+    useApp();
+  const dialog = useDialog();
 
   const { agent, cycleAgent } = useAgentSwitch(
     locationState?.agent ?? DEFAULT_AGENT,
   );
-  const model = DEFAULT_MODEL;
 
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [messages, setMessages] = useState<Message[]>([]);
   const [isLoading, setIsLoading] = useState(false);
+  const [activity, setActivity] = useState<string | undefined>(undefined);
 
+  const messagesRef = useRef<Message[]>([]);
+  const activeSessionIdRef = useRef<string>(id);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const abortFinalizeRef = useRef<(() => void) | null>(null);
+  const unmountedRef = useRef(false);
   const handledInitialRef = useRef<string | null>(null);
+  const bashPolicyRef = useRef<BashPermissionPolicy>(
+    createBashPermissionPolicy({ mode: "ask" }),
+  );
   const { push, pop, isTopLayer } = useKeyboardLayer();
 
   const cancelGeneration = useCallback(() => {
@@ -46,72 +97,319 @@ export function SessionScreen({
     if (!controller) return false;
     controller.abort();
     abortControllerRef.current = null;
+    abortFinalizeRef.current?.();
+    abortFinalizeRef.current = null;
     setIsLoading(false);
+    setActivity(undefined);
     return true;
   }, []);
+
+  // Load persisted messages and reset per-session state when session id changes
+  useEffect(() => {
+    activeSessionIdRef.current = id;
+    cancelGeneration();
+    bashPolicyRef.current = createBashPermissionPolicy({ mode: "ask" });
+
+    const loaded = listMessagesBySession(db, id);
+    messagesRef.current = loaded;
+    setMessages(loaded);
+  }, [cancelGeneration, db, id]);
 
   const sendMessage = useCallback(
     async (text: string) => {
       const trimmed = text.trim();
-      if (!trimmed) return;
+      if (!trimmed || abortControllerRef.current) return;
 
-      const userMessage: ChatMessage = {
-        id: crypto.randomUUID(),
-        role: "user",
-        content: trimmed,
-        createdAt: Date.now(),
-      };
-
-      setMessages((prev) => [...prev, userMessage]);
-      setIsLoading(true);
+      const sessionId = id;
+      const isFirstMessage = messagesRef.current.length === 0;
+      const existingSession = getSessionById(db, sessionId);
+      if (!existingSession) {
+        createSession(db, {
+          id: sessionId,
+          workspacePath: workspaceRoot,
+          title: deriveSessionTitle(trimmed),
+        });
+      } else if (existingSession.title === "New Session") {
+        updateSession(db, sessionId, {
+          title: deriveSessionTitle(trimmed),
+        });
+      }
 
       const controller = new AbortController();
+
+      if (
+        isFirstMessage &&
+        (modelOverride || respond === defaultStreamResponder)
+      ) {
+        try {
+          const titleModel =
+            modelOverride ??
+            resolveModel({
+              providerId,
+              modelId,
+              config: providersConfig,
+              env,
+            }).model;
+          void generateSessionTitle({
+            model: titleModel,
+            prompt: trimmed,
+            abortSignal: controller.signal,
+          }).then((aiTitle) => {
+            if (!aiTitle || unmountedRef.current || controller.signal.aborted) {
+              return;
+            }
+            try {
+              updateSession(db, sessionId, { title: aiTitle });
+            } catch {
+              // Ignore if DB was closed on shutdown
+            }
+          });
+        } catch {
+          // Keep fallback title if provider key is missing
+        }
+      }
+
+      const userMessage = addMessage(db, {
+        sessionId,
+        role: "user",
+        parts: [{ type: "text", text: trimmed }],
+        status: "complete",
+      });
+
+      const historyForTurn: Message[] = [...messagesRef.current, userMessage];
+
+      const assistantMessage = addMessage(db, {
+        sessionId,
+        role: "assistant",
+        parts: [],
+        agent,
+        provider: providerId,
+        model: modelId,
+        status: "streaming",
+      });
+
+      const nextMessages: Message[] = [...historyForTurn, assistantMessage];
+      messagesRef.current = nextMessages;
+      setMessages(nextMessages);
+      setIsLoading(true);
+      setActivity("Thinking...");
+
       abortControllerRef.current = controller;
 
-      try {
-        const reply = await respond({
-          sessionId: id,
-          message: trimmed,
-          agent,
-          model,
-          signal: controller.signal,
+      let streamedParts: MessagePart[] = [];
+      let abortFinalized = false;
+
+      const updateAssistantInState = (updater: (msg: Message) => Message) => {
+        if (activeSessionIdRef.current !== sessionId || unmountedRef.current) {
+          return;
+        }
+        messagesRef.current = messagesRef.current.map((msg) =>
+          msg.id === assistantMessage.id ? updater(msg) : msg,
+        );
+        setMessages((prev) =>
+          prev.map((msg) =>
+            msg.id === assistantMessage.id ? updater(msg) : msg,
+          ),
+        );
+      };
+
+      const onAbortErrorUpdate = () => {
+        if (abortFinalized) return;
+        abortFinalized = true;
+
+        let persisted: Message | undefined;
+        try {
+          persisted = updateMessage(db, assistantMessage.id, {
+            parts: streamedParts,
+            status: "aborted",
+            finishReason: "other",
+          });
+        } catch {
+          // Ignore if DB was already closed on shutdown
+        }
+
+        updateAssistantInState(
+          (msg) =>
+            persisted ?? {
+              ...msg,
+              parts: streamedParts,
+              status: "aborted",
+              finishReason: "other",
+            },
+        );
+      };
+
+      abortFinalizeRef.current = onAbortErrorUpdate;
+
+      const onEvent = (event: AgentTurnEvent) => {
+        if (controller.signal.aborted && event.type !== "finish") return;
+
+        const nextActivity = getActivityForEvent(event);
+        if (nextActivity && activeSessionIdRef.current === sessionId) {
+          setActivity(nextActivity);
+        }
+
+        const nextParts = applyTurnEventToParts(streamedParts, event);
+        if (nextParts !== streamedParts) {
+          streamedParts = nextParts;
+          updateAssistantInState((msg) => ({
+            ...msg,
+            parts: nextParts,
+          }));
+        }
+      };
+
+      const onApprovalRequest = (
+        request: PendingApproval,
+      ): Promise<ApprovalDecision> =>
+        new Promise<ApprovalDecision>((resolve) => {
+          if (controller.signal.aborted) {
+            resolve({ approved: false, reason: "Generation aborted" });
+            return;
+          }
+
+          let settled = false;
+          const finish = (
+            decision: ApprovalDecision,
+            shouldCloseDialog: boolean,
+          ) => {
+            if (settled) return;
+            settled = true;
+            controller.signal.removeEventListener("abort", onAbort);
+            if (shouldCloseDialog) {
+              dialog.close();
+            }
+            resolve(decision);
+          };
+
+          const onAbort = () => {
+            finish({ approved: false, reason: "Generation aborted" }, true);
+          };
+
+          controller.signal.addEventListener("abort", onAbort, { once: true });
+
+          dialog.open({
+            title: "Approve Bash Command",
+            maxWidth: 72,
+            onClose: () => {
+              finish({ approved: false, reason: "Denied by user" }, false);
+            },
+            children: (
+              <BashApprovalDialog
+                key={request.approvalId}
+                request={request}
+                onDecision={(decision) => {
+                  finish(decision, true);
+                }}
+              />
+            ),
+          });
         });
 
-        if (controller.signal.aborted) return;
+      try {
+        const result = await respond({
+          sessionId,
+          messages: historyForTurn,
+          agent,
+          providerId,
+          modelId,
+          workspaceRoot,
+          providersConfig,
+          env,
+          bashPolicy: bashPolicyRef.current,
+          signal: controller.signal,
+          onEvent,
+          onApprovalRequest,
+          modelOverride,
+        });
 
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: crypto.randomUUID(),
-            role: "assistant",
-            content: reply,
-            model,
-            agent,
-            createdAt: Date.now(),
-          },
-        ]);
+        if (unmountedRef.current) return;
+        if (controller.signal.aborted) {
+          onAbortErrorUpdate();
+          return;
+        }
+
+        const finalParts =
+          result.parts.length > 0 ? result.parts : streamedParts;
+        const finalStatus: MessageStatus = result.status;
+        const finalFinishReason = result.finishReason;
+
+        const persisted = updateMessage(db, assistantMessage.id, {
+          parts: finalParts,
+          status: finalStatus,
+          finishReason: finalFinishReason,
+          usage: result.usage,
+        });
+
+        updateAssistantInState(
+          (msg) =>
+            persisted ?? {
+              ...msg,
+              parts: finalParts,
+              status: finalStatus,
+              finishReason: finalFinishReason,
+              inputTokens: result.usage.inputTokens ?? null,
+              outputTokens: result.usage.outputTokens ?? null,
+              reasoningTokens: result.usage.reasoningTokens ?? null,
+              cachedInputTokens: result.usage.cachedInputTokens ?? null,
+            },
+        );
       } catch (error) {
-        if (controller.signal.aborted) return;
+        const isAborted =
+          controller.signal.aborted ||
+          (error instanceof Error && error.name === "AbortError");
 
-        const message =
+        if (isAborted) {
+          onAbortErrorUpdate();
+          return;
+        }
+
+        if (unmountedRef.current) return;
+
+        const errorMessage =
           error instanceof Error ? error.message : "Failed to generate reply";
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: crypto.randomUUID(),
-            role: "error",
-            message,
-            createdAt: Date.now(),
-          },
-        ]);
+        const errorParts: MessagePart[] = [
+          ...streamedParts,
+          { type: "error", message: errorMessage },
+        ];
+
+        const persisted = updateMessage(db, assistantMessage.id, {
+          parts: errorParts,
+          status: "error",
+          finishReason: "error",
+        });
+
+        updateAssistantInState(
+          (msg) =>
+            persisted ?? {
+              ...msg,
+              parts: errorParts,
+              status: "error",
+              finishReason: "error",
+            },
+        );
       } finally {
         if (abortControllerRef.current === controller) {
           abortControllerRef.current = null;
+          abortFinalizeRef.current = null;
           setIsLoading(false);
+          setActivity(undefined);
         }
       }
     },
-    [agent, id, respond],
+    [
+      agent,
+      db,
+      dialog,
+      env,
+      id,
+      modelId,
+      modelOverride,
+      providerId,
+      providersConfig,
+      respond,
+      workspaceRoot,
+    ],
   );
 
   // Consume initial message passed via router state from Home -> NewSession -> Session
@@ -124,23 +422,31 @@ export function SessionScreen({
     void sendMessage(initialMessage);
   }, [id, location.pathname, locationState?.message, navigate, sendMessage]);
 
-  // Cancel any active generation on unmount
+  // Cancel and finalize any active generation on unmount
   useEffect(() => {
+    unmountedRef.current = false;
     return () => {
-      abortControllerRef.current?.abort();
+      unmountedRef.current = true;
+      const controller = abortControllerRef.current;
+      if (controller) {
+        controller.abort();
+        abortControllerRef.current = null;
+      }
+      abortFinalizeRef.current?.();
+      abortFinalizeRef.current = null;
     };
   }, []);
 
-  // Push keyboard layer while loading so Ctrl+C / Esc cancels generation first
+  // Push keyboard layer while loading (unless a dialog is open on top) so Ctrl+C / Esc cancels generation first
   useEffect(() => {
-    if (!isLoading) return;
+    if (!isLoading || dialog.isOpen) return;
 
     push(GENERATION_LAYER_ID, () => cancelGeneration());
 
     return () => {
       pop(GENERATION_LAYER_ID);
     };
-  }, [isLoading, push, pop, cancelGeneration]);
+  }, [isLoading, dialog.isOpen, push, pop, cancelGeneration]);
 
   useKeyboard((key) => {
     if (!isLoading || !isTopLayer(GENERATION_LAYER_ID)) return;
@@ -154,17 +460,18 @@ export function SessionScreen({
     sessionId: id,
     messageCount: messages.length,
     agent,
-    model,
+    model: modelId,
     onCycleAgent: cycleAgent,
     onNewConversation: () => {
       cancelGeneration();
+      messagesRef.current = [];
       setMessages([]);
     },
   });
 
   return (
     <box flexDirection="column" width="100%" height="100%">
-      <ChatArea messages={messages} />
+      <ChatArea sessionId={id} messages={messages} />
       <InputBar
         commandContext={commandContext}
         onSubmitMessage={(text) => {
@@ -172,7 +479,13 @@ export function SessionScreen({
         }}
         disabled={isLoading}
       />
-      <StatusBar isLoading={isLoading} agent={agent} model={model} />
+      <StatusBar
+        isLoading={isLoading}
+        activity={activity}
+        agent={agent}
+        provider={providerId}
+        model={modelId}
+      />
     </box>
   );
 }

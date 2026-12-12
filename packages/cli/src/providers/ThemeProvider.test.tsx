@@ -57,7 +57,7 @@ test("ThemeProvider loads saved theme and persists changes via setTheme", async 
 
   const themeRef: { current: ThemeContextValue | null } = { current: null };
   const setup = await testRender(
-    <Providers preferencesPath={prefsPath}>
+    <Providers preferencesPath={prefsPath} dbPath=":memory:">
       <ThemeHarness
         onReady={(ctx) => {
           themeRef.current = ctx;

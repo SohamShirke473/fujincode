@@ -11,19 +11,18 @@ export function ErrorMessage({ message }: ErrorMessageProps) {
   return (
     <box
       width="100%"
-      border={["left"]}
-      borderStyle="heavy"
-      borderColor={colors.errorAccent}
       backgroundColor={colors.surface}
       paddingX={2}
       paddingY={1}
       marginBottom={1}
       flexDirection="column"
     >
-      <text fg={colors.errorAccent} attributes={TextAttributes.BOLD}>
-        error
+      <text fg={colors.error}>
+        <span fg={colors.errorAccent} attributes={TextAttributes.BOLD}>
+          {"✕ error: "}
+        </span>
+        {message}
       </text>
-      <text fg={colors.error}>{message}</text>
     </box>
   );
 }

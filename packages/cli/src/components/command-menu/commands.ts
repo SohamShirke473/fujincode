@@ -29,6 +29,9 @@ export const COMMANDS: Command[] = [
     name: "model",
     description: "Switch the active AI model",
     value: "/model",
+    action: (ctx) => {
+      ctx.openModel();
+    },
   },
   {
     name: "mode",
@@ -37,11 +40,6 @@ export const COMMANDS: Command[] = [
     action: (ctx) => {
       ctx.cycleAgent();
     },
-  },
-  {
-    name: "compact",
-    description: "Summarize conversation to free context",
-    value: "/compact",
   },
   {
     name: "status",
@@ -55,11 +53,17 @@ export const COMMANDS: Command[] = [
     name: "history",
     description: "Browse previous conversations",
     value: "/history",
+    action: (ctx) => {
+      ctx.openHistory();
+    },
   },
   {
     name: "settings",
-    description: "Open CLI configuration settings",
+    description: "Configure BYOK API keys and custom providers",
     value: "/settings",
+    action: (ctx) => {
+      ctx.openSettings();
+    },
   },
   {
     name: "theme",

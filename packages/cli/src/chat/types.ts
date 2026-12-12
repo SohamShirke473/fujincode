@@ -1,75 +1,205 @@
-export const AGENTS = [
-  { id: "build", label: "build" },
-  { id: "plan", label: "plan" },
-] as const;
+import {
+  type AgentTurnEvent,
+  type AgentTurnResult,
+  type ApprovalDecision,
+  type BashPermissionPolicy,
+  type CreateCodingAgentOptions,
+  createCodingAgent,
+  MissingApiKeyError,
+  type PendingApproval,
+  runAgentTurn,
+  toModelMessages,
+} from "@fujincode/core";
+import type {
+  AgentId,
+  Message,
+  MessagePart,
+  ProvidersConfig,
+} from "@fujincode/shared";
 
-export type AgentId = (typeof AGENTS)[number]["id"];
+export {
+  AGENTS,
+  type AgentId,
+  DEFAULT_AGENT,
+  DEFAULT_MODEL,
+  DEFAULT_PROVIDER,
+  type FinishReason,
+  getNextAgent,
+  type Message,
+  type MessagePart,
+  type MessageRole,
+  type MessageStatus,
+  type TokenUsage,
+} from "@fujincode/shared";
 
-export const DEFAULT_AGENT: AgentId = "build";
-export const DEFAULT_MODEL = "claude-sonnet-4";
-
-export type ChatMessage =
-  | {
-      id: string;
-      role: "user";
-      content: string;
-      createdAt: number;
-    }
-  | {
-      id: string;
-      role: "assistant";
-      content: string;
-      model: string;
-      agent: AgentId;
-      createdAt: number;
-    }
-  | {
-      id: string;
-      role: "error";
-      message: string;
-      createdAt: number;
-    };
+export type LanguageModel = NonNullable<CreateCodingAgentOptions["model"]>;
 
 export interface SessionLocationState {
   message?: string;
   agent?: AgentId;
 }
 
-export interface ResponderParams {
+export interface StreamResponderParams {
   sessionId: string;
-  message: string;
+  messages: Message[];
   agent: AgentId;
-  model: string;
+  providerId: string;
+  modelId: string;
+  workspaceRoot: string;
+  providersConfig: ProvidersConfig;
+  env: Record<string, string | undefined>;
+  bashPolicy: BashPermissionPolicy;
   signal: AbortSignal;
+  onEvent: (event: AgentTurnEvent) => void;
+  onApprovalRequest: (request: PendingApproval) => Promise<ApprovalDecision>;
+  modelOverride?: LanguageModel;
 }
 
-export type MessageResponder = (params: ResponderParams) => Promise<string>;
+export type StreamResponder = (
+  params: StreamResponderParams,
+) => Promise<AgentTurnResult>;
 
-export function getNextAgent(current: AgentId): AgentId {
-  const index = AGENTS.findIndex((agent) => agent.id === current);
-  const next = AGENTS[(index + 1) % AGENTS.length];
-  return next ? next.id : DEFAULT_AGENT;
+export const MAX_SESSION_TITLE_LENGTH = 60;
+
+export function deriveSessionTitle(message?: string): string {
+  const firstLine = message
+    ?.split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line.length > 0);
+
+  if (!firstLine) {
+    return "New Session";
+  }
+
+  if (firstLine.length <= MAX_SESSION_TITLE_LENGTH) {
+    return firstLine;
+  }
+
+  return `${firstLine.slice(0, MAX_SESSION_TITLE_LENGTH - 1).trimEnd()}…`;
 }
 
-export const defaultMessageResponder: MessageResponder = async ({
-  message,
-  agent,
-  signal,
-}) => {
-  await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(resolve, 450);
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(new DOMException("Generation cancelled", "AbortError"));
-    };
-
-    if (signal.aborted) {
-      onAbort();
-      return;
+export function applyTurnEventToParts(
+  parts: MessagePart[],
+  event: AgentTurnEvent,
+): MessagePart[] {
+  switch (event.type) {
+    case "text-delta": {
+      if (!event.text) return parts;
+      const last = parts.at(-1);
+      if (last && last.type === "text") {
+        return [
+          ...parts.slice(0, -1),
+          { type: "text", text: `${last.text}${event.text}` },
+        ];
+      }
+      return [...parts, { type: "text", text: event.text }];
     }
 
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
+    case "reasoning-delta": {
+      if (!event.text) return parts;
+      const last = parts.at(-1);
+      if (last && last.type === "reasoning") {
+        return [
+          ...parts.slice(0, -1),
+          { type: "reasoning", text: `${last.text}${event.text}` },
+        ];
+      }
+      return [...parts, { type: "reasoning", text: event.text }];
+    }
 
-  return `[${agent}] Received: "${message}"`;
+    case "tool-call": {
+      return [
+        ...parts,
+        {
+          type: "tool-call",
+          toolCallId: event.toolCallId,
+          toolName: event.toolName,
+          state: "input-available",
+          input: event.input,
+        },
+      ];
+    }
+
+    case "tool-result": {
+      const nextState: "output-error" | "output-available" = event.isError
+        ? "output-error"
+        : "output-available";
+      const updated: MessagePart[] = parts.map((part) =>
+        part.type === "tool-call" && part.toolCallId === event.toolCallId
+          ? { ...part, state: nextState }
+          : part,
+      );
+      return [
+        ...updated,
+        {
+          type: "tool-result",
+          toolCallId: event.toolCallId,
+          toolName: event.toolName,
+          output: event.output,
+          ...(event.isError ? { isError: true } : {}),
+        },
+      ];
+    }
+
+    case "error": {
+      return [...parts, { type: "error", message: event.message }];
+    }
+
+    default:
+      return parts;
+  }
+}
+
+export const defaultStreamResponder: StreamResponder = async ({
+  messages,
+  agent,
+  providerId,
+  modelId,
+  workspaceRoot,
+  providersConfig,
+  env,
+  bashPolicy,
+  signal,
+  onEvent,
+  onApprovalRequest,
+  modelOverride,
+}) => {
+  let codingAgent: ReturnType<typeof createCodingAgent>;
+  try {
+    codingAgent = createCodingAgent({
+      workspaceRoot,
+      agent,
+      bashPolicy,
+      ...(modelOverride
+        ? { model: modelOverride }
+        : {
+            provider: {
+              providerId,
+              modelId,
+              config: providersConfig,
+              env,
+            },
+          }),
+    });
+  } catch (error) {
+    if (error instanceof MissingApiKeyError) {
+      const targetProvider = error.providerId ?? providerId;
+      const envHint =
+        error.envVars.length > 0
+          ? ` or set ${error.envVars.join(" / ")} in your environment`
+          : "";
+      throw new Error(
+        `Missing API key for provider "${targetProvider}". Open /settings to add a key${envHint}.`,
+      );
+    }
+    throw error;
+  }
+
+  return runAgentTurn({
+    codingAgent,
+    messages: toModelMessages(messages),
+    abortSignal: signal,
+    onEvent,
+    onApprovalRequest,
+  });
 };

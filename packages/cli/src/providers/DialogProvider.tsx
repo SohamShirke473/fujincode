@@ -52,6 +52,10 @@ export function DialogProvider({ children }: DialogProviderProps) {
   const open = useCallback(
     (config: DialogConfig) => {
       const parsed = DialogConfigSchema.parse(config);
+      const previous = currentDialogRef.current;
+      currentDialogRef.current = null;
+      previous?.onClose?.();
+
       currentDialogRef.current = parsed;
       setCurrentDialog(parsed);
       push(DIALOG_LAYER_ID, () => {
@@ -64,7 +68,10 @@ export function DialogProvider({ children }: DialogProviderProps) {
 
   useEffect(() => {
     return () => {
+      const closing = currentDialogRef.current;
+      currentDialogRef.current = null;
       pop(DIALOG_LAYER_ID);
+      closing?.onClose?.();
     };
   }, [pop]);
 

@@ -1,5 +1,12 @@
 {
   "skills": {
+    "ai-sdk": {
+      "commit": "2c6308e770ace7cbce9d83e953e123571b5119ba",
+      "computedHash": "33a5d788a981e49991a8be9bf8e3da76846fd6f2bb4c21bb21ac58753ed8baf1",
+      "skillPath": "skills/ai-sdk/SKILL.md",
+      "source": "vercel/ai",
+      "sourceType": "github"
+    },
     "opentui": {
       "computedHash": "7d8f173dc5fc8d05b95b9bb624ece652e014cc75555c8dd38d36899d7795e866",
       "source": "opentui.com",

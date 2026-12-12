@@ -10,16 +10,21 @@ import { Spinner } from "./chat/Spinner.tsx";
 
 export interface StatusBarProps {
   isLoading?: boolean;
+  activity?: string;
   agent?: AgentId;
+  provider?: string;
   model?: string;
 }
 
 export function StatusBar({
   isLoading = false,
+  activity,
   agent = DEFAULT_AGENT,
+  provider,
   model = DEFAULT_MODEL,
 }: StatusBarProps) {
   const { theme, colors } = useTheme();
+  const modelLabel = provider ? `${provider}/${model}` : model;
 
   return (
     <box
@@ -31,13 +36,13 @@ export function StatusBar({
     >
       <box flexDirection="row" gap={2} alignItems="center">
         {isLoading ? (
-          <Spinner active label="Thinking..." />
+          <Spinner active label={activity ?? "Thinking..."} />
         ) : (
           <>
             <text attributes={TextAttributes.DIM}>
               {"model: "}
               <span attributes={TextAttributes.BOLD} fg={colors.text}>
-                {model}
+                {modelLabel}
               </span>
             </text>
             <text attributes={TextAttributes.DIM}>

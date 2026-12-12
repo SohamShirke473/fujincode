@@ -1,3 +1,5 @@
+import type { SyntaxStyle } from "@opentui/core";
+import { useRenderer } from "@opentui/react";
 import {
   createContext,
   type ReactNode,
@@ -9,6 +11,7 @@ import {
   useState,
 } from "react";
 import {
+  createThemeSyntaxStyle,
   DEFAULT_THEME_ID,
   getThemeById,
   loadPreferences,
@@ -23,6 +26,7 @@ export interface ThemeContextValue {
   theme: Theme;
   themeId: ThemeId;
   colors: ThemeColors;
+  syntaxStyle: SyntaxStyle;
   themes: readonly Theme[];
   setTheme: (id: ThemeId) => Promise<void>;
   previewTheme: (id: ThemeId) => void;
@@ -49,6 +53,7 @@ export function ThemeProvider({
   initialThemeId = DEFAULT_THEME_ID,
   preferencesPath,
 }: ThemeProviderProps) {
+  const renderer = useRenderer();
   const [themeId, setThemeId] = useState<ThemeId>(initialThemeId);
   const userChangedRef = useRef(false);
 
@@ -81,17 +86,58 @@ export function ThemeProvider({
   );
 
   const theme = useMemo(() => getThemeById(themeId), [themeId]);
+  const lastSyntaxStyleRef = useRef<SyntaxStyle | null>(null);
+  const pendingDestroyTimersRef = useRef<
+    Map<SyntaxStyle, ReturnType<typeof setTimeout>>
+  >(new Map());
+
+  const syntaxStyle = useMemo(() => {
+    if (renderer.isDestroyed && lastSyntaxStyleRef.current) {
+      return lastSyntaxStyleRef.current;
+    }
+    const created = createThemeSyntaxStyle(theme.colors, renderer.nativeScene);
+    lastSyntaxStyleRef.current = created;
+    return created;
+  }, [renderer, theme.colors]);
+
+  useEffect(() => {
+    const pendingTimer = pendingDestroyTimersRef.current.get(syntaxStyle);
+    if (pendingTimer !== undefined) {
+      clearTimeout(pendingTimer);
+      pendingDestroyTimersRef.current.delete(syntaxStyle);
+    }
+
+    return () => {
+      if (renderer.isDestroyed) return;
+
+      // Defer destruction so mounted CodeRenderable/MarkdownRenderable instances
+      // finish switching handles and React StrictMode remounts can cancel cleanup.
+      const timer = setTimeout(() => {
+        pendingDestroyTimersRef.current.delete(syntaxStyle);
+        if (!renderer.isDestroyed) {
+          try {
+            syntaxStyle.destroy();
+          } catch {
+            // Ignore if renderer scene was already torn down
+          }
+        }
+      }, 50);
+      timer.unref?.();
+      pendingDestroyTimersRef.current.set(syntaxStyle, timer);
+    };
+  }, [renderer, syntaxStyle]);
 
   const value = useMemo<ThemeContextValue>(
     () => ({
       theme,
       themeId: theme.id,
       colors: theme.colors,
+      syntaxStyle,
       themes: THEMES,
       setTheme,
       previewTheme,
     }),
-    [theme, setTheme, previewTheme],
+    [theme, syntaxStyle, setTheme, previewTheme],
   );
 
   return (

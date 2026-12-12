@@ -6,6 +6,7 @@ export {
   PreferencesSchema,
   savePreferences,
 } from "./preferences.ts";
+export { createThemeSyntaxStyle, inferFiletype } from "./syntax.ts";
 export { DEFAULT_THEME_ID, getThemeById, THEMES } from "./themes.ts";
 export {
   THEME_IDS,

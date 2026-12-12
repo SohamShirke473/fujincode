@@ -6,7 +6,7 @@ import type {
   MessageStatus,
   TokenUsage,
 } from "@fujincode/shared";
-import { asc, eq } from "drizzle-orm";
+import { asc, eq, sql } from "drizzle-orm";
 import type { AppDatabase } from "../index.ts";
 import { type MessageRow, messages, sessions } from "../schema.ts";
 
@@ -52,11 +52,13 @@ export function addMessage(
     createdAt: now,
   };
 
-  db.insert(messages).values(row).run();
-  db.update(sessions)
-    .set({ updatedAt: now })
-    .where(eq(sessions.id, input.sessionId))
-    .run();
+  db.transaction((tx) => {
+    tx.insert(messages).values(row).run();
+    tx.update(sessions)
+      .set({ updatedAt: now })
+      .where(eq(sessions.id, input.sessionId))
+      .run();
+  });
 
   return row;
 }
@@ -66,28 +68,29 @@ export function updateMessage(
   messageId: string,
   patch: UpdateMessageInput,
 ): MessageRow | undefined {
-  db.update(messages)
-    .set({
-      ...(patch.parts !== undefined ? { parts: patch.parts } : {}),
-      ...(patch.status !== undefined ? { status: patch.status } : {}),
-      ...(patch.finishReason !== undefined
-        ? { finishReason: patch.finishReason }
-        : {}),
-      ...(patch.usage?.inputTokens !== undefined
-        ? { inputTokens: patch.usage.inputTokens }
-        : {}),
-      ...(patch.usage?.outputTokens !== undefined
-        ? { outputTokens: patch.usage.outputTokens }
-        : {}),
-      ...(patch.usage?.reasoningTokens !== undefined
-        ? { reasoningTokens: patch.usage.reasoningTokens }
-        : {}),
-      ...(patch.usage?.cachedInputTokens !== undefined
-        ? { cachedInputTokens: patch.usage.cachedInputTokens }
-        : {}),
-    })
-    .where(eq(messages.id, messageId))
-    .run();
+  const updates = {
+    ...(patch.parts !== undefined ? { parts: patch.parts } : {}),
+    ...(patch.status !== undefined ? { status: patch.status } : {}),
+    ...(patch.finishReason !== undefined
+      ? { finishReason: patch.finishReason }
+      : {}),
+    ...(patch.usage?.inputTokens !== undefined
+      ? { inputTokens: patch.usage.inputTokens }
+      : {}),
+    ...(patch.usage?.outputTokens !== undefined
+      ? { outputTokens: patch.usage.outputTokens }
+      : {}),
+    ...(patch.usage?.reasoningTokens !== undefined
+      ? { reasoningTokens: patch.usage.reasoningTokens }
+      : {}),
+    ...(patch.usage?.cachedInputTokens !== undefined
+      ? { cachedInputTokens: patch.usage.cachedInputTokens }
+      : {}),
+  };
+
+  if (Object.keys(updates).length > 0) {
+    db.update(messages).set(updates).where(eq(messages.id, messageId)).run();
+  }
 
   return db.select().from(messages).where(eq(messages.id, messageId)).get();
 }
@@ -100,7 +103,7 @@ export function listMessagesBySession(
     .select()
     .from(messages)
     .where(eq(messages.sessionId, sessionId))
-    .orderBy(asc(messages.createdAt))
+    .orderBy(asc(messages.createdAt), asc(sql`rowid`))
     .all();
 }
 

@@ -7,8 +7,13 @@ import {
   COMMANDS,
   type CommandContext,
 } from "../components/command-menu/index.ts";
+import { SessionPicker } from "../components/history/index.ts";
+import {
+  ModelPicker,
+  ProviderSettings,
+} from "../components/providers/index.ts";
 import { ThemePicker } from "../components/theme/index.ts";
-import { useDialog, useTheme, useToast } from "../providers/index.ts";
+import { useApp, useDialog, useTheme, useToast } from "../providers/index.ts";
 
 export interface UseAppCommandsOptions {
   sessionId?: string;
@@ -31,6 +36,7 @@ export function useAppCommands({
   const navigate = useNavigate();
   const toast = useToast();
   const dialog = useDialog();
+  const { workspaceRoot, providerId } = useApp();
   const { theme, themeId, colors, previewTheme } = useTheme();
 
   return useMemo<CommandContext>(
@@ -94,10 +100,12 @@ export function useAppCommands({
               {sessionId ? (
                 <text fg={colors.text}>{`Session:   ${sessionId}`}</text>
               ) : null}
-              <text fg={colors.text}>{`Workspace: ${process.cwd()}`}</text>
+              <text fg={colors.text}>{`Workspace: ${workspaceRoot}`}</text>
               <text fg={colors.text}>{`Messages:  ${messageCount}`}</text>
               <text fg={colors.text}>{`Agent:     ${agent}`}</text>
-              <text fg={colors.text}>{`Model:     ${model}`}</text>
+              <text
+                fg={colors.text}
+              >{`Model:     ${providerId}/${model}`}</text>
               <text fg={colors.text}>{`Theme:     ${theme.name}`}</text>
             </box>
           ),
@@ -125,6 +133,27 @@ export function useAppCommands({
           ),
         });
       },
+      openHistory: () => {
+        dialog.open({
+          title: "Session History",
+          maxWidth: 68,
+          children: <SessionPicker currentSessionId={sessionId} />,
+        });
+      },
+      openModel: () => {
+        dialog.open({
+          title: "Select Model",
+          maxWidth: 64,
+          children: <ModelPicker />,
+        });
+      },
+      openSettings: () => {
+        dialog.open({
+          title: "Providers & API Keys (BYOK)",
+          maxWidth: 68,
+          children: <ProviderSettings />,
+        });
+      },
       exit: () => renderer.destroy(),
     }),
     [
@@ -132,6 +161,8 @@ export function useAppCommands({
       navigate,
       toast,
       dialog,
+      workspaceRoot,
+      providerId,
       colors,
       theme.name,
       themeId,

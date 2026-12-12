@@ -1,4 +1,4 @@
-import { desc, eq } from "drizzle-orm";
+import { desc, eq, sql } from "drizzle-orm";
 import type { AppDatabase } from "../index.ts";
 import { type SessionRow, sessions } from "../schema.ts";
 
@@ -50,7 +50,7 @@ export function listSessionsByWorkspace(
     .select()
     .from(sessions)
     .where(eq(sessions.workspacePath, workspacePath))
-    .orderBy(desc(sessions.updatedAt))
+    .orderBy(desc(sessions.updatedAt), desc(sql`rowid`))
     .limit(limit)
     .all();
 }

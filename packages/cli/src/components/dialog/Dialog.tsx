@@ -38,6 +38,7 @@ export function Dialog({ dialog, onClose }: DialogProps) {
     20,
     Math.min(maxWidth, dimensions.width - HORIZONTAL_MARGIN),
   );
+  const maxHeight = Math.max(6, dimensions.height - 2);
 
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: OpenTUI <box> has no ARIA role prop
@@ -56,6 +57,8 @@ export function Dialog({ dialog, onClose }: DialogProps) {
       {/* biome-ignore lint/a11y/noStaticElementInteractions: OpenTUI <box> has no ARIA role prop */}
       <box
         width={dialogWidth}
+        maxHeight={maxHeight}
+        overflow="hidden"
         border
         borderStyle="single"
         borderColor={colors.border}

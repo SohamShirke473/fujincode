@@ -16,7 +16,7 @@ function ToastHarness({
 test("renders toast message with variant icon and optional title", async () => {
   let toastApi: ToastContextValue | null = null;
   const setup = await testRender(
-    <Providers>
+    <Providers dbPath=":memory:">
       <ToastHarness
         onReady={(api) => {
           toastApi = api;
@@ -65,7 +65,7 @@ test("renders toast message with variant icon and optional title", async () => {
 test("auto-dismisses toast after duration and supports manual dismiss", async () => {
   let toastApi: ToastContextValue | null = null;
   const setup = await testRender(
-    <Providers>
+    <Providers dbPath=":memory:">
       <ToastHarness
         onReady={(api) => {
           toastApi = api;

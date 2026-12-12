@@ -11,19 +11,18 @@ export function UserMessage({ content }: UserMessageProps) {
   return (
     <box
       width="100%"
-      border={["left"]}
-      borderStyle="heavy"
-      borderColor={colors.accent}
       backgroundColor={colors.surface}
       paddingX={2}
       paddingY={1}
       marginBottom={1}
       flexDirection="column"
     >
-      <text fg={colors.accent} attributes={TextAttributes.BOLD}>
-        you
+      <text fg={colors.textBright}>
+        <span fg={colors.accent} attributes={TextAttributes.BOLD}>
+          {"❯ "}
+        </span>
+        {content}
       </text>
-      <text fg={colors.textBright}>{content}</text>
     </box>
   );
 }

@@ -53,22 +53,33 @@ export function KeyboardLayerProvider({
       respondersRef.current.set(id, responder);
     }
 
-    setStack((prev) => {
-      if (prev.includes(id)) {
-        return prev;
-      }
-      return [...prev, id];
-    });
+    const prev = stackRef.current;
+    if (prev[prev.length - 1] === id) {
+      return;
+    }
+
+    const next = [...prev.filter((layer) => layer !== id), id];
+    stackRef.current = next;
+    setStack(next);
   }, []);
 
   const pop = useCallback((id: string) => {
     respondersRef.current.delete(id);
-    setStack((prev) => prev.filter((layer) => layer !== id));
+    const prev = stackRef.current;
+    if (!prev.includes(id)) {
+      return;
+    }
+
+    const next = prev.filter((layer) => layer !== id);
+    stackRef.current = next;
+    setStack(next);
   }, []);
 
   const isTopLayer = useCallback(
     (id: string) => {
-      return stack.length === 0 || stack[stack.length - 1] === id;
+      void stack;
+      const current = stackRef.current;
+      return current.length > 0 && current[current.length - 1] === id;
     },
     [stack],
   );

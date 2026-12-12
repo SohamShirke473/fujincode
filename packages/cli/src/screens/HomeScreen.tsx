@@ -1,23 +1,23 @@
 import { TextAttributes } from "@opentui/core";
 import { useNavigate } from "react-router";
-import { DEFAULT_MODEL, type SessionLocationState } from "../chat/types.ts";
+import type { SessionLocationState } from "../chat/types.ts";
 import { InputBar } from "../components/chat/index.ts";
 import { Header } from "../components/Header.tsx";
 import { StatusBar } from "../components/StatusBar.tsx";
 import { useAgentSwitch } from "../hooks/useAgentSwitch.ts";
 import { useAppCommands } from "../hooks/useAppCommands.tsx";
-import { useTheme } from "../providers/index.ts";
+import { useApp, useTheme } from "../providers/index.ts";
 
 export function HomeScreen() {
   const navigate = useNavigate();
   const { colors } = useTheme();
+  const { providerId, modelId } = useApp();
   const { agent, cycleAgent } = useAgentSwitch();
-  const model = DEFAULT_MODEL;
 
   const commandContext = useAppCommands({
     messageCount: 0,
     agent,
-    model,
+    model: modelId,
     onCycleAgent: cycleAgent,
   });
 
@@ -45,15 +45,15 @@ export function HomeScreen() {
           What would you like to work on?
         </text>
         <text fg={colors.textMuted} attributes={TextAttributes.DIM}>
-          Type a message to start a session, /help for commands, or Tab to
-          switch agents.
+          Type a message to start a session, /history for past sessions, or
+          /settings to configure API keys.
         </text>
       </box>
       <InputBar
         commandContext={commandContext}
         onSubmitMessage={handleSubmitMessage}
       />
-      <StatusBar agent={agent} model={model} />
+      <StatusBar agent={agent} provider={providerId} model={modelId} />
     </box>
   );
 }

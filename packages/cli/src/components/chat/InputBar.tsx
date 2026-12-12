@@ -26,6 +26,7 @@ export function InputBar({
 
   const commandMenu = useCommandMenu({
     context: commandContext,
+    disabled,
     onExecuted: () => {
       textareaRef.current?.setText("");
     },
