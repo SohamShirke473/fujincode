@@ -2,6 +2,9 @@ import { z } from "zod";
 
 export type CommandContext = {
   newConversation: () => void;
+  openHelp: () => void;
+  openStatus: () => void;
+  openTheme: () => void;
   exit: () => void;
 };
 
