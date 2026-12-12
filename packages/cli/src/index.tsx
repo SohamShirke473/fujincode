@@ -3,8 +3,13 @@ import {
   TextAttributes,
   type TextareaRenderable,
 } from "@opentui/core";
-import { createRoot } from "@opentui/react";
-import { useRef, useState } from "react";
+import { createRoot, useRenderer } from "@opentui/react";
+import { useMemo, useRef, useState } from "react";
+import {
+  type CommandContext,
+  CommandMenu,
+  useCommandMenu,
+} from "./components/command-menu/index.ts";
 import { Header } from "./components/Header.tsx";
 import { StatusBar } from "./components/StatusBar.tsx";
 
@@ -14,10 +19,30 @@ interface Message {
 }
 
 function App() {
+  const renderer = useRenderer();
   const textareaRef = useRef<TextareaRenderable>(null);
   const [messages, setMessages] = useState<Message[]>([]);
 
+  const commandContext = useMemo<CommandContext>(
+    () => ({
+      newConversation: () => setMessages([]),
+      exit: () => renderer.destroy(),
+    }),
+    [renderer],
+  );
+
+  const commandMenu = useCommandMenu({
+    context: commandContext,
+    onExecuted: () => {
+      textareaRef.current?.setText("");
+    },
+  });
+
   const handleSubmit = () => {
+    if (commandMenu.isOpen && commandMenu.executeSelected()) {
+      return;
+    }
+
     const value = textareaRef.current?.plainText.trim();
     if (!value) return;
     setMessages((prev) => [...prev, { id: crypto.randomUUID(), text: value }]);
@@ -38,6 +63,11 @@ function App() {
           ))
         )}
       </box>
+      <CommandMenu
+        isOpen={commandMenu.isOpen}
+        commands={commandMenu.filteredCommands}
+        selectedIndex={commandMenu.selectedIndex}
+      />
       <box
         width="100%"
         border
@@ -58,6 +88,9 @@ function App() {
             { name: "return", action: "submit" },
             { name: "return", shift: true, action: "newline" },
           ]}
+          onContentChange={() => {
+            commandMenu.handleInputChange(textareaRef.current?.plainText ?? "");
+          }}
           onSubmit={handleSubmit}
         />
       </box>
