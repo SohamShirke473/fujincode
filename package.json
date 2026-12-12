@@ -1,0 +1,31 @@
+{
+  "name": "fujincode",
+  "module": "index.ts",
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "private": true,
+  "scripts": {
+    "dev": "bun run --cwd packages/cli dev",
+    "dev:cli": "bun run --cwd packages/cli dev",
+    "start": "bun run --cwd packages/cli start",
+    "build": "bun run --workspaces --if-present build",
+    "test": "bun test",
+    "typecheck": "bun check && bun run --workspaces typecheck",
+    "lint": "biome lint .",
+    "lint:fix": "biome lint --write .",
+    "format": "biome format --write .",
+    "format:check": "biome format .",
+    "biome": "biome check .",
+    "biome:fix": "biome check --write .",
+    "verify": "bun run biome && bun run typecheck"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.10",
+    "@types/bun": "latest"
+  },
+  "peerDependencies": {
+    "typescript": "^7"
+  }
+}
