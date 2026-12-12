@@ -16,3 +16,7 @@ export {
   toTokenUsage,
 } from "./messages.ts";
 export { buildSystemPrompt, type SystemPromptOptions } from "./prompts.ts";
+export {
+  type GenerateSessionTitleOptions,
+  generateSessionTitle,
+} from "./title.ts";

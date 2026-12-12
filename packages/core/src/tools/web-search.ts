@@ -1,6 +1,10 @@
 import { tool } from "ai";
 import { z } from "zod";
-import { htmlToText } from "./web-fetch.ts";
+import {
+  decodeHtmlEntities,
+  htmlToText,
+  readResponseTextBounded,
+} from "./web-fetch.ts";
 
 const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_MAX_RESULTS = 5;
@@ -25,14 +29,29 @@ export interface WebSearchToolOptions {
 }
 
 function unwrapSearchUrl(rawHref: string): string {
+  const decodedHref = decodeHtmlEntities(rawHref).trim();
   try {
-    const normalized = rawHref.startsWith("//") ? `https:${rawHref}` : rawHref;
+    const normalized = decodedHref.startsWith("//")
+      ? `https:${decodedHref}`
+      : decodedHref;
     const parsed = new URL(normalized, "https://html.duckduckgo.com");
     const uddg = parsed.searchParams.get("uddg");
-    return uddg ? decodeURIComponent(uddg) : parsed.toString();
+    return uddg || parsed.toString();
   } catch {
-    return rawHref;
+    return decodedHref;
   }
+}
+
+function extractAttr(attrs: string, name: string): string | undefined {
+  const pattern = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "i");
+  const match = attrs.match(pattern);
+  return match ? (match[1] ?? match[2] ?? "") : undefined;
+}
+
+function hasClass(attrs: string, className: string): boolean {
+  const classAttr = extractAttr(attrs, "class");
+  if (!classAttr) return false;
+  return classAttr.split(/\s+/).includes(className);
 }
 
 function parseDuckDuckGoHtml(
@@ -40,24 +59,48 @@ function parseDuckDuckGoHtml(
   maxResults: number,
 ): WebSearchResult[] {
   const results: WebSearchResult[] = [];
-  const linkPattern =
-    /<a\b[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
-  const snippetPattern =
-    /<(?:a|div|span)\b[^>]*class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/(?:a|div|span)>/gi;
+  const anchorPattern = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+  const snippetPattern = /<(a|div|span)\b([^>]*)>([\s\S]*?)<\/\1\s*>/gi;
 
-  const links = [...html.matchAll(linkPattern)];
-  const snippets = [...html.matchAll(snippetPattern)];
+  const resultLinks: Array<{
+    readonly index: number;
+    readonly endIndex: number;
+    readonly href: string;
+    readonly innerHtml: string;
+  }> = [];
 
-  for (let i = 0; i < links.length && results.length < maxResults; i++) {
-    const linkMatch = links[i];
-    if (!linkMatch) continue;
+  for (const match of html.matchAll(anchorPattern)) {
+    const attrs = match[1] ?? "";
+    if (!hasClass(attrs, "result__a")) continue;
+    const href = extractAttr(attrs, "href");
+    if (!href) continue;
+    const index = match.index ?? 0;
+    resultLinks.push({
+      index,
+      endIndex: index + match[0].length,
+      href,
+      innerHtml: match[2] ?? "",
+    });
+  }
 
-    const rawHref = linkMatch[1] ?? "";
-    const rawTitle = linkMatch[2] ?? "";
-    const rawSnippet = snippets[i]?.[1] ?? "";
+  for (let i = 0; i < resultLinks.length && results.length < maxResults; i++) {
+    const link = resultLinks[i];
+    if (!link) continue;
 
-    const url = unwrapSearchUrl(rawHref);
-    const title = htmlToText(rawTitle);
+    const nextLinkStart = resultLinks[i + 1]?.index ?? html.length;
+    const blockHtml = html.slice(link.endIndex, nextLinkStart);
+
+    let rawSnippet = "";
+    for (const snippetMatch of blockHtml.matchAll(snippetPattern)) {
+      const attrs = snippetMatch[2] ?? "";
+      if (hasClass(attrs, "result__snippet")) {
+        rawSnippet = snippetMatch[3] ?? "";
+        break;
+      }
+    }
+
+    const url = unwrapSearchUrl(link.href);
+    const title = htmlToText(link.innerHtml);
     const snippet = htmlToText(rawSnippet);
 
     if (!url || !title) continue;
@@ -87,12 +130,13 @@ function createDefaultSearchAdapter(
     });
 
     if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
       throw new Error(
         `Search HTTP ${response.status} ${response.statusText}`.trim(),
       );
     }
 
-    const html = await response.text();
+    const { text: html } = await readResponseTextBounded(response);
     return parseDuckDuckGoHtml(html, maxResults);
   };
 }

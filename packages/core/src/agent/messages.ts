@@ -4,7 +4,20 @@ import type {
   MessagePart,
   TokenUsage,
 } from "@fujincode/shared";
-import type { LanguageModelUsage, ModelMessage } from "ai";
+import type {
+  AssistantModelMessage,
+  LanguageModelUsage,
+  ModelMessage,
+} from "ai";
+
+type AssistantContentPart = Exclude<
+  AssistantModelMessage["content"],
+  string
+>[number];
+type PartProviderOptions = Extract<
+  AssistantContentPart,
+  { type: "tool-call" }
+>["providerOptions"];
 
 const VALID_FINISH_REASONS = new Set<FinishReason>([
   "stop",
@@ -107,13 +120,18 @@ export function toModelMessages(
 
     // Assistant message: split interleaved assistant parts and tool results into valid ModelMessage turns
     type AssistantPart =
-      | { type: "text"; text: string }
-      | { type: "reasoning"; text: string }
+      | { type: "text"; text: string; providerOptions?: PartProviderOptions }
+      | {
+          type: "reasoning";
+          text: string;
+          providerOptions?: PartProviderOptions;
+        }
       | {
           type: "tool-call";
           toolCallId: string;
           toolName: string;
           input: unknown;
+          providerOptions?: PartProviderOptions;
         };
 
     type ToolPart = {
@@ -125,13 +143,38 @@ export function toModelMessages(
         | { type: "error-text"; value: string };
     };
 
+    const resolvedToolCallIds = new Set<string>();
+    for (const part of message.parts) {
+      if (part.type === "tool-result") {
+        resolvedToolCallIds.add(part.toolCallId);
+      }
+    }
+
     let assistantParts: AssistantPart[] = [];
     let toolParts: ToolPart[] = [];
+    let pendingToolCalls: Array<{ toolCallId: string; toolName: string }> = [];
 
     const flushAssistant = () => {
       if (assistantParts.length > 0) {
         result.push({ role: "assistant", content: assistantParts });
         assistantParts = [];
+      }
+      if (pendingToolCalls.length > 0) {
+        for (const tc of pendingToolCalls) {
+          if (!resolvedToolCallIds.has(tc.toolCallId)) {
+            resolvedToolCallIds.add(tc.toolCallId);
+            toolParts.push({
+              type: "tool-result",
+              toolCallId: tc.toolCallId,
+              toolName: tc.toolName,
+              output: {
+                type: "error-text",
+                value: "Tool execution was aborted or did not complete.",
+              },
+            });
+          }
+        }
+        pendingToolCalls = [];
       }
     };
 
@@ -143,19 +186,41 @@ export function toModelMessages(
     };
 
     for (const part of message.parts) {
-      if (part.type === "text" && part.text) {
+      if (part.type === "text" && (part.text || part.providerMetadata)) {
         flushTools();
-        assistantParts.push({ type: "text", text: part.text });
-      } else if (part.type === "reasoning" && part.text) {
+        assistantParts.push({
+          type: "text",
+          text: part.text,
+          ...(part.providerMetadata
+            ? { providerOptions: part.providerMetadata as PartProviderOptions }
+            : {}),
+        });
+      } else if (
+        part.type === "reasoning" &&
+        (part.text || part.providerMetadata)
+      ) {
         flushTools();
-        assistantParts.push({ type: "reasoning", text: part.text });
+        assistantParts.push({
+          type: "reasoning",
+          text: part.text,
+          ...(part.providerMetadata
+            ? { providerOptions: part.providerMetadata as PartProviderOptions }
+            : {}),
+        });
       } else if (part.type === "tool-call") {
         flushTools();
+        pendingToolCalls.push({
+          toolCallId: part.toolCallId,
+          toolName: part.toolName,
+        });
         assistantParts.push({
           type: "tool-call",
           toolCallId: part.toolCallId,
           toolName: part.toolName,
           input: part.input,
+          ...(part.providerMetadata
+            ? { providerOptions: part.providerMetadata as PartProviderOptions }
+            : {}),
         });
       } else if (part.type === "tool-result") {
         flushAssistant();

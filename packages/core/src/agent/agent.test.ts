@@ -4,7 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MockLanguageModelV4, simulateReadableStream } from "ai/test";
 import { createBashPermissionPolicy } from "../permissions/index.ts";
-import { createCodingAgent, runAgentTurn, toModelMessages } from "./index.ts";
+import {
+  createCodingAgent,
+  generateSessionTitle,
+  runAgentTurn,
+  toModelMessages,
+} from "./index.ts";
 
 const tempDirs: string[] = [];
 
@@ -174,5 +179,203 @@ describe("AI coding agent loop", () => {
       "tool",
       "assistant",
     ]);
+
+    const title = await generateSessionTitle({
+      model: new MockLanguageModelV4({
+        doGenerate: {
+          content: [
+            {
+              type: "text",
+              text: '<think>considering options</think>\nTitle: "**Fix Auth Middleware.**"',
+            },
+          ],
+          finishReason: { unified: "stop", raw: "stop" },
+          usage,
+          warnings: [],
+        },
+      }),
+      prompt: "Please fix my auth middleware",
+    });
+    expect(title).toBe("Fix Auth Middleware");
+  });
+
+  test("replays aborted tool calls and system history safely without crashing", async () => {
+    const workspace = await mkdtemp(join(tmpdir(), "fujincode-agent-"));
+    tempDirs.push(workspace);
+
+    const history = toModelMessages([
+      { role: "system", parts: [{ type: "text", text: "Extra context" }] },
+      { role: "user", parts: [{ type: "text", text: "Run command" }] },
+      {
+        role: "assistant",
+        parts: [
+          {
+            type: "tool-call",
+            toolCallId: "aborted-call",
+            toolName: "bash",
+            state: "input-available",
+            input: { command: "sleep 10" },
+          },
+        ],
+      },
+    ]);
+
+    const result = await runAgentTurn({
+      codingAgent: createCodingAgent({
+        workspaceRoot: workspace,
+        model: new MockLanguageModelV4({ doStream: [textStep("Recovered.")] }),
+      }),
+      messages: history,
+      prompt: "Continue",
+    });
+
+    expect(result.status).toBe("complete");
+    expect(result.text).toBe("Recovered.");
+  });
+
+  test("preserves per-block providerMetadata, step usage on error, and batched allowForSession", async () => {
+    const workspace = await mkdtemp(join(tmpdir(), "fujincode-agent-"));
+    tempDirs.push(workspace);
+    await Bun.write(join(workspace, "a.txt"), "alpha");
+
+    type StreamChunk =
+      Awaited<
+        ReturnType<MockLanguageModelV4["doStream"]>
+      >["stream"] extends ReadableStream<infer T>
+        ? T
+        : never;
+
+    const metadataChunks: StreamChunk[] = [
+      {
+        type: "reasoning-start",
+        id: "r1",
+        providerMetadata: { anthropic: { signature: "sig-1" } },
+      },
+      { type: "reasoning-delta", id: "r1", delta: "First" },
+      { type: "reasoning-end", id: "r1" },
+      {
+        type: "reasoning-start",
+        id: "r2",
+        providerMetadata: { anthropic: { redactedData: "redacted-2" } },
+      },
+      { type: "reasoning-end", id: "r2" },
+      {
+        type: "text-start",
+        id: "t1",
+        providerMetadata: { google: { thoughtSignature: "ts-1" } },
+      },
+      { type: "text-delta", id: "t1", delta: "Done" },
+      { type: "text-end", id: "t1" },
+      {
+        type: "finish",
+        finishReason: { unified: "stop", raw: "stop" },
+        usage,
+      },
+    ];
+
+    const metadataModel = new MockLanguageModelV4({
+      doStream: [
+        {
+          stream: simulateReadableStream({
+            chunks: metadataChunks,
+          }),
+        },
+      ],
+    });
+
+    const metaResult = await runAgentTurn({
+      codingAgent: createCodingAgent({
+        workspaceRoot: workspace,
+        model: metadataModel,
+      }),
+      prompt: "Think",
+    });
+    expect(metaResult.parts).toEqual([
+      {
+        type: "reasoning",
+        text: "First",
+        providerMetadata: { anthropic: { signature: "sig-1" } },
+      },
+      {
+        type: "reasoning",
+        text: "",
+        providerMetadata: { anthropic: { redactedData: "redacted-2" } },
+      },
+      {
+        type: "text",
+        text: "Done",
+        providerMetadata: { google: { thoughtSignature: "ts-1" } },
+      },
+    ]);
+
+    const errorAfterStepModel = new MockLanguageModelV4({
+      doStream: [
+        toolStep("c1", "read_file", { path: "a.txt" }),
+        {
+          stream: simulateReadableStream({
+            chunks: [
+              { type: "error" as const, error: new Error("stream boom") },
+            ],
+          }),
+        },
+      ],
+    });
+    const errored = await runAgentTurn({
+      codingAgent: createCodingAgent({
+        workspaceRoot: workspace,
+        model: errorAfterStepModel,
+      }),
+      prompt: "Read then fail",
+    });
+    expect(errored.status).toBe("error");
+    expect(errored.usage.inputTokens).toBe(10);
+    expect(errored.usage.outputTokens).toBe(5);
+
+    let promptCount = 0;
+    const batchedApprovalModel = new MockLanguageModelV4({
+      doStream: [
+        {
+          stream: simulateReadableStream({
+            chunks: [
+              {
+                type: "tool-call" as const,
+                toolCallId: "b1",
+                toolName: "bash",
+                input: JSON.stringify({ command: "pwd" }),
+              },
+              {
+                type: "tool-call" as const,
+                toolCallId: "b2",
+                toolName: "bash",
+                input: JSON.stringify({ command: "pwd" }),
+              },
+              {
+                type: "finish" as const,
+                finishReason: {
+                  unified: "tool-calls" as const,
+                  raw: "tool_calls",
+                },
+                usage,
+              },
+            ],
+          }),
+        },
+        textStep("Both ran."),
+      ],
+    });
+    const approved = await runAgentTurn({
+      codingAgent: createCodingAgent({
+        workspaceRoot: workspace,
+        model: batchedApprovalModel,
+        bashPolicy: createBashPermissionPolicy({ mode: "ask" }),
+      }),
+      prompt: "Run pwd twice",
+      onApprovalRequest: () => {
+        promptCount += 1;
+        return { approved: true, allowForSession: "pwd" };
+      },
+    });
+    expect(approved.status).toBe("complete");
+    expect(promptCount).toBe(1);
   });
 });

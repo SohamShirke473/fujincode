@@ -6,6 +6,7 @@ import { createBashPermissionPolicy } from "../permissions/index.ts";
 import {
   createBashTool,
   createFileTools,
+  createUnifiedDiff,
   createWebFetchTool,
   createWebSearchTool,
 } from "./index.ts";
@@ -51,7 +52,30 @@ describe("coding tools", () => {
       },
       ctx,
     );
-    expect(edited).toEqual({ path: "src/app.ts", replacements: 1 });
+    expect(edited).toMatchObject({
+      path: "src/app.ts",
+      replacements: 1,
+      additions: 1,
+      deletions: 1,
+    });
+    expect("diff" in edited && edited.diff).toContain("-const b = 2;");
+    expect("diff" in edited && edited.diff).toContain("+const b = 42;");
+
+    const overwritten = await tools.write_file.execute(
+      {
+        path: "src/app.ts",
+        content: "const a = 1;\nconst b = 42;\nconst c = 3;\n",
+      },
+      ctx,
+    );
+    expect(overwritten).toMatchObject({
+      created: false,
+      additions: 1,
+      deletions: 0,
+    });
+    expect("diff" in overwritten && overwritten.diff).toContain(
+      "+const c = 3;",
+    );
 
     const read = await tools.read_file.execute(
       { path: "src/app.ts", startLine: 2, endLine: 2 },
@@ -82,6 +106,32 @@ describe("coding tools", () => {
           ctx,
         )),
     ).toBe(true);
+
+    // Binary files are rejected cleanly and unified diff contextLines=0 preserves anchor lines
+    await Bun.write(
+      join(workspace, "bin.dat"),
+      new Uint8Array([0x89, 0x50, 0x00, 0x4e]),
+    );
+    expect(
+      "error" in (await tools.read_file.execute({ path: "bin.dat" }, ctx)),
+    ).toBe(true);
+    expect(
+      "error" in
+        (await tools.edit_file.execute(
+          { path: "bin.dat", oldText: "P", newText: "Q", replaceAll: false },
+          ctx,
+        )),
+    ).toBe(true);
+
+    const zeroCtxInsert = createUnifiedDiff(
+      "a.txt",
+      "1\n2\n3\n",
+      "1\n2\nX\n3\n",
+      0,
+    );
+    expect(zeroCtxInsert.diff).toContain("@@ -2,0 +3,1 @@");
+    const zeroCtxDelete = createUnifiedDiff("a.txt", "1\n2\n3\n", "1\n3\n", 0);
+    expect(zeroCtxDelete.diff).toContain("@@ -2,1 +1,0 @@");
   });
 
   test("bash tool enforces cwd boundary, timeouts, aborts, and command permission policy", async () => {
@@ -97,11 +147,20 @@ describe("coding tools", () => {
       true,
     );
     expect(
+      "error" in (await bash.execute({ command: "rm -r -f /" }, ctx)),
+    ).toBe(true);
+    expect("error" in (await bash.execute({ command: "rm -rf ~/" }, ctx))).toBe(
+      true,
+    );
+    expect(
       "error" in (await bash.execute({ command: "pwd", cwd: ".." }, ctx)),
     ).toBe(true);
+
+    const startedAt = Date.now();
     expect(
-      await bash.execute({ command: "sleep 5", timeoutMs: 80 }, ctx),
+      await bash.execute({ command: "sleep 5; echo late", timeoutMs: 80 }, ctx),
     ).toMatchObject({ timedOut: true });
+    expect(Date.now() - startedAt).toBeLessThan(1000);
 
     const controller = new AbortController();
     setTimeout(() => controller.abort(), 60);
@@ -112,26 +171,48 @@ describe("coding tools", () => {
       ),
     ).toEqual({ error: "Command aborted" });
 
-    // Prefix allowlist must NOT approve chained shell commands
+    // Safe-readonly hardening blocks dangerous flags on git/bun even in allow-safe
+    expect(policy.evaluate("git diff --output=/tmp/out").type).toBe(
+      "user-approval",
+    );
+    expect(policy.evaluate("git branch -D main").type).toBe("user-approval");
+    expect(policy.evaluate("bun test --preload ./evil.ts").type).toBe(
+      "user-approval",
+    );
+
+    // Prefix allowlist must NOT approve chained, backgrounded, or newline-split commands
     policy.allowForSession("bun test");
+    policy.allowForSession("cat foo bar");
     expect(policy.evaluate("bun test packages/core").type).toBe("approved");
     expect(policy.evaluate("bun test && rm -rf src").type).toBe(
       "user-approval",
     );
+    expect(policy.evaluate("ls & rm -rf src").type).toBe("user-approval");
+    expect(policy.evaluate("cat foo\nbar").type).toBe("user-approval");
     expect(policy.evaluate("git push origin main").type).toBe("user-approval");
   });
 
-  test("web_fetch strips HTML/blocks unsafe schemes and web_search parses results", async () => {
+  test("web_fetch blocks SSRF/redirects, strips whitespace-closing scripts, and web_search aligns results", async () => {
     const mockFetch = (async (input: string | URL | Request) => {
       const url = typeof input === "string" ? input : input.toString();
       if (url.includes("duckduckgo.com")) {
         return new Response(
-          `<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fbun.sh">Bun</a><a class="result__snippet">Fast JS runtime</a>`,
+          [
+            `<a class="result__a" href="//duckduckgo.com/l/?kh=-1&amp;uddg=https%3A%2F%2Fbun.sh%2F%2525">Bun</a>`,
+            `<a href="https://example.org" class="result__a">NoSnippet</a>`,
+            `<a class="result__a" href="https://ziglang.org">Zig</a><span class="result__snippet">Systems lang</span>`,
+          ].join(""),
           { status: 200, headers: { "content-type": "text/html" } },
         );
       }
+      if (url === "https://redir.example/start") {
+        return new Response(null, {
+          status: 302,
+          headers: { location: "http://169.254.169.254/latest/meta-data/" },
+        });
+      }
       return new Response(
-        "<html><script>x()</script><body><h1>Docs</h1><p>Hello &amp; hi</p></body></html>",
+        "<html><script>x()</script ><body><h1>Docs</h1><p>Hello &amp; hi</p></body></html>",
         { status: 200, headers: { "content-type": "text/html" } },
       );
     }) as unknown as typeof globalThis.fetch;
@@ -145,6 +226,14 @@ describe("coding tools", () => {
     expect(
       "error" in (await webFetch.execute({ url: "file:///etc/passwd" }, ctx)),
     ).toBe(true);
+    expect(
+      "error" in
+        (await webFetch.execute({ url: "http://127.0.0.1:8080" }, ctx)),
+    ).toBe(true);
+    expect(
+      "error" in
+        (await webFetch.execute({ url: "https://redir.example/start" }, ctx)),
+    ).toBe(true);
 
     const webSearch = createWebSearchTool({ fetch: mockFetch });
     expect(
@@ -152,7 +241,13 @@ describe("coding tools", () => {
     ).toEqual({
       query: "bun",
       results: [
-        { title: "Bun", url: "https://bun.sh", snippet: "Fast JS runtime" },
+        { title: "Bun", url: "https://bun.sh/%25", snippet: "" },
+        { title: "NoSnippet", url: "https://example.org/", snippet: "" },
+        {
+          title: "Zig",
+          url: "https://ziglang.org/",
+          snippet: "Systems lang",
+        },
       ],
     });
   });

@@ -16,7 +16,9 @@ const IGNORED_DIRS = new Set([
   "coverage",
 ]);
 const MAX_FILE_BYTES = 1024 * 1024;
+const BINARY_PROBE_BYTES = 8192;
 const MAX_LINE_LENGTH = 300;
+const MAX_REGEX_LENGTH = 500;
 
 function isIgnored(relPath: string): boolean {
   return relPath.split(/[\\/]/).some((part) => IGNORED_DIRS.has(part));
@@ -53,8 +55,15 @@ export function createSearchFilesTool(workspaceRoot: string) {
         .default(50)
         .describe("Maximum number of files or matches to return"),
     }),
-    execute: async ({ path, glob, query, isRegex, maxResults }) => {
+    execute: async (
+      { path, glob, query, isRegex, maxResults },
+      { abortSignal },
+    ) => {
       try {
+        if (abortSignal?.aborted) {
+          return { error: "Search aborted" };
+        }
+
         const root = await resolveWorkspaceRoot(workspaceRoot);
         const searchDir = await resolveWorkspacePath(root, path ?? ".");
         const scanner = new Bun.Glob(glob ?? "**/*");
@@ -68,6 +77,9 @@ export function createSearchFilesTool(workspaceRoot: string) {
             onlyFiles: true,
             dot: true,
           })) {
+            if (abortSignal?.aborted) {
+              return { error: "Search aborted" };
+            }
             if (isIgnored(entry)) continue;
             const fullPath = join(searchDir, entry);
             if (!(await isWithinWorkspace(root, fullPath))) continue;
@@ -83,6 +95,12 @@ export function createSearchFilesTool(workspaceRoot: string) {
           return { files, ...(truncated ? { truncated } : {}) };
         }
 
+        if (isRegex && query.length > MAX_REGEX_LENGTH) {
+          return {
+            error: `Regex query too long (${query.length} chars, max ${MAX_REGEX_LENGTH})`,
+          };
+        }
+
         const regex = isRegex ? new RegExp(query, "i") : null;
         const needle = query.toLowerCase();
         const matches: Array<{ path: string; line: number; text: string }> = [];
@@ -93,20 +111,37 @@ export function createSearchFilesTool(workspaceRoot: string) {
           onlyFiles: true,
           dot: true,
         })) {
+          if (abortSignal?.aborted) {
+            return { error: "Search aborted" };
+          }
           if (isIgnored(entry)) continue;
           const fullPath = join(searchDir, entry);
           if (!(await isWithinWorkspace(root, fullPath))) continue;
 
-          const file = Bun.file(fullPath);
-          if (file.size > MAX_FILE_BYTES) continue;
+          let text: string;
+          try {
+            const file = Bun.file(fullPath);
+            if (file.size > MAX_FILE_BYTES) continue;
 
-          const text = await file.text();
-          if (text.includes("\0")) continue;
+            const probe = new Uint8Array(
+              await file.slice(0, BINARY_PROBE_BYTES).arrayBuffer(),
+            );
+            if (probe.includes(0)) continue;
+
+            text = await file.text();
+            if (text.includes("\0")) continue;
+          } catch {
+            // Skip files that cannot be read or disappeared during scan
+            continue;
+          }
 
           const relPath = relative(root, fullPath).replaceAll("\\", "/");
           const lines = text.split(/\r?\n/);
 
           for (let i = 0; i < lines.length; i++) {
+            if (i % 1000 === 0 && abortSignal?.aborted) {
+              return { error: "Search aborted" };
+            }
             const line = lines[i] ?? "";
             const hit = regex
               ? regex.test(line)

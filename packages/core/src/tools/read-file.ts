@@ -3,6 +3,17 @@ import { tool } from "ai";
 import { z } from "zod";
 
 const MAX_CONTENT_LENGTH = 20_000;
+const MAX_FILE_BYTES = 2 * 1024 * 1024;
+const BINARY_PROBE_BYTES = 8192;
+
+async function hasNullBytePrefix(
+  file: ReturnType<typeof Bun.file>,
+): Promise<boolean> {
+  const probe = new Uint8Array(
+    await file.slice(0, BINARY_PROBE_BYTES).arrayBuffer(),
+  );
+  return probe.includes(0);
+}
 
 export function createReadFileTool(workspaceRoot: string) {
   return tool({
@@ -32,7 +43,20 @@ export function createReadFileTool(workspaceRoot: string) {
           return { error: `File not found: ${path}` };
         }
 
+        if (file.size > MAX_FILE_BYTES) {
+          return {
+            error: `File too large to read (${file.size} bytes, max ${MAX_FILE_BYTES} bytes): ${path}`,
+          };
+        }
+
+        if (await hasNullBytePrefix(file)) {
+          return { error: `Cannot read binary file: ${path}` };
+        }
+
         const raw = await file.text();
+        if (raw.includes("\0")) {
+          return { error: `Cannot read binary file: ${path}` };
+        }
         let content = raw;
         let totalLines: number | undefined;
 

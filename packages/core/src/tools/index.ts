@@ -11,6 +11,7 @@ import {
 import { createWriteFileTool } from "./write-file.ts";
 
 export { type BashToolOptions, createBashTool } from "./bash.ts";
+export { createUnifiedDiff, type UnifiedDiffResult } from "./diff.ts";
 export { createEditFileTool } from "./edit-file.ts";
 export { createReadFileTool } from "./read-file.ts";
 export { createSearchFilesTool } from "./search-files.ts";

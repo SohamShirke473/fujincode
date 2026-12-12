@@ -44,6 +44,7 @@ export interface CreateCodingAgentOptions {
 export interface CodingAgent {
   readonly mode: AgentId;
   readonly workspaceRoot: string;
+  readonly maxSteps?: number;
   readonly bashPolicy: BashPermissionPolicy;
   readonly tools: ToolSet;
   readonly agent: ToolLoopAgent<never, ToolSet>;
@@ -124,7 +125,10 @@ export function createCodingAgent(
   options: CreateCodingAgentOptions,
 ): CodingAgent {
   const mode: AgentId = options.agent ?? DEFAULT_AGENT;
-  const maxSteps = options.maxSteps ?? DEFAULT_MAX_STEPS;
+  const rawMaxSteps = options.maxSteps ?? DEFAULT_MAX_STEPS;
+  const maxSteps = Number.isFinite(rawMaxSteps)
+    ? Math.max(1, Math.floor(rawMaxSteps))
+    : DEFAULT_MAX_STEPS;
   const bashPolicy = options.bashPolicy ?? createBashPermissionPolicy();
 
   const model =
@@ -150,6 +154,7 @@ export function createCodingAgent(
   const agent = new ToolLoopAgent<never, ToolSet>({
     model,
     instructions,
+    allowSystemInMessages: true,
     tools,
     toolApproval:
       mode === "build"
@@ -167,24 +172,105 @@ export function createCodingAgent(
   return {
     mode,
     workspaceRoot: options.workspaceRoot,
+    maxSteps,
     bashPolicy,
     tools,
     agent,
   };
 }
 
-function appendTextPart(
-  parts: MessagePart[],
-  type: "text" | "reasoning",
-  delta: string,
-): void {
-  if (!delta) return;
-  const last = parts.at(-1);
-  if (last && last.type === type) {
-    last.text += delta;
-  } else {
-    parts.push({ type, text: delta });
+function mergeProviderMetadata(
+  existing: Record<string, Record<string, unknown>> | undefined,
+  incoming: Record<string, Record<string, unknown>> | undefined,
+): Record<string, Record<string, unknown>> | undefined {
+  if (!incoming) return existing;
+  if (!existing) return { ...incoming };
+  const merged: Record<string, Record<string, unknown>> = { ...existing };
+  for (const [provider, values] of Object.entries(incoming)) {
+    merged[provider] = { ...(merged[provider] ?? {}), ...values };
   }
+  return merged;
+}
+
+type TrackedTextPart = Extract<MessagePart, { type: "text" | "reasoning" }>;
+
+function blockKey(type: "text" | "reasoning", id: string | undefined): string {
+  return `${type}:${id ?? "__default__"}`;
+}
+
+function startTrackedBlock(
+  parts: MessagePart[],
+  activeBlocks: Map<string, TrackedTextPart>,
+  type: "text" | "reasoning",
+  id: string | undefined,
+  providerMetadata?: Record<string, Record<string, unknown>>,
+): void {
+  const key = blockKey(type, id);
+  activeBlocks.delete(key);
+  if (providerMetadata) {
+    const part: TrackedTextPart = {
+      type,
+      text: "",
+      providerMetadata,
+    };
+    parts.push(part);
+    activeBlocks.set(key, part);
+  }
+}
+
+function appendTrackedDelta(
+  parts: MessagePart[],
+  activeBlocks: Map<string, TrackedTextPart>,
+  type: "text" | "reasoning",
+  id: string | undefined,
+  delta: string,
+  providerMetadata?: Record<string, Record<string, unknown>>,
+): void {
+  const key = blockKey(type, id);
+  const existing = activeBlocks.get(key);
+  if (existing) {
+    existing.text += delta;
+    if (providerMetadata) {
+      existing.providerMetadata = mergeProviderMetadata(
+        existing.providerMetadata,
+        providerMetadata,
+      );
+    }
+  } else if (delta || providerMetadata) {
+    const part: TrackedTextPart = {
+      type,
+      text: delta,
+      ...(providerMetadata ? { providerMetadata } : {}),
+    };
+    parts.push(part);
+    activeBlocks.set(key, part);
+  }
+}
+
+function endTrackedBlock(
+  parts: MessagePart[],
+  activeBlocks: Map<string, TrackedTextPart>,
+  type: "text" | "reasoning",
+  id: string | undefined,
+  providerMetadata?: Record<string, Record<string, unknown>>,
+): void {
+  const key = blockKey(type, id);
+  const existing = activeBlocks.get(key);
+  if (providerMetadata) {
+    if (existing) {
+      existing.providerMetadata = mergeProviderMetadata(
+        existing.providerMetadata,
+        providerMetadata,
+      );
+    } else {
+      parts.push({
+        type,
+        text: "",
+        providerMetadata,
+      });
+    }
+  }
+  activeBlocks.delete(key);
 }
 
 function markToolCallState(
@@ -219,33 +305,49 @@ export async function runAgentTurn(
       : []),
   ];
 
+  const maxSteps = codingAgent.maxSteps ?? DEFAULT_MAX_STEPS;
   const parts: MessagePart[] = [];
   const generatedMessages: ModelMessage[] = [];
   let totalUsage: TokenUsage = {};
+  let totalSteps = 0;
   let finalText = "";
   let finalReason: FinishReason = "unknown";
   let finalStoppedBy: StoppedBy | undefined;
 
+  const finishTurn = (
+    status: MessageStatus,
+    finishReason: FinishReason,
+    usage: TokenUsage,
+    stoppedBy?: StoppedBy,
+    pendingApprovals: PendingApproval[] = [],
+  ): AgentTurnResult => {
+    onEvent?.({
+      type: "finish",
+      status,
+      finishReason,
+      ...(stoppedBy !== undefined ? { stoppedBy } : {}),
+      usage,
+    });
+    return {
+      text: finalText,
+      parts,
+      status,
+      finishReason,
+      ...(stoppedBy !== undefined ? { stoppedBy } : {}),
+      usage,
+      pendingApprovals,
+      responseMessages: generatedMessages,
+    };
+  };
+
   while (true) {
     if (abortSignal?.aborted) {
-      onEvent?.({
-        type: "finish",
-        status: "aborted",
-        finishReason: "other",
-        usage: totalUsage,
-      });
-      return {
-        text: finalText,
-        parts,
-        status: "aborted",
-        finishReason: "other",
-        usage: totalUsage,
-        pendingApprovals: [],
-        responseMessages: generatedMessages,
-      };
+      return finishTurn("aborted", "other", totalUsage);
     }
 
+    const activeBlocks = new Map<string, TrackedTextPart>();
     const pendingApprovals: PendingApproval[] = [];
+    let streamStepUsage: TokenUsage = {};
     let streamError: string | undefined;
 
     const streamResult = await codingAgent.agent.stream({
@@ -255,15 +357,69 @@ export async function runAgentTurn(
 
     for await (const chunk of streamResult.stream) {
       switch (chunk.type) {
+        case "text-start": {
+          startTrackedBlock(
+            parts,
+            activeBlocks,
+            "text",
+            chunk.id,
+            chunk.providerMetadata,
+          );
+          break;
+        }
         case "text-delta": {
           finalText += chunk.text;
-          appendTextPart(parts, "text", chunk.text);
+          appendTrackedDelta(
+            parts,
+            activeBlocks,
+            "text",
+            chunk.id,
+            chunk.text,
+            chunk.providerMetadata,
+          );
           onEvent?.({ type: "text-delta", text: chunk.text });
           break;
         }
+        case "text-end": {
+          endTrackedBlock(
+            parts,
+            activeBlocks,
+            "text",
+            chunk.id,
+            chunk.providerMetadata,
+          );
+          break;
+        }
+        case "reasoning-start": {
+          startTrackedBlock(
+            parts,
+            activeBlocks,
+            "reasoning",
+            chunk.id,
+            chunk.providerMetadata,
+          );
+          break;
+        }
         case "reasoning-delta": {
-          appendTextPart(parts, "reasoning", chunk.text);
+          appendTrackedDelta(
+            parts,
+            activeBlocks,
+            "reasoning",
+            chunk.id,
+            chunk.text,
+            chunk.providerMetadata,
+          );
           onEvent?.({ type: "reasoning-delta", text: chunk.text });
+          break;
+        }
+        case "reasoning-end": {
+          endTrackedBlock(
+            parts,
+            activeBlocks,
+            "reasoning",
+            chunk.id,
+            chunk.providerMetadata,
+          );
           break;
         }
         case "tool-call": {
@@ -273,6 +429,9 @@ export async function runAgentTurn(
             toolName: chunk.toolName,
             state: "input-available",
             input: chunk.input,
+            ...(chunk.providerMetadata
+              ? { providerMetadata: chunk.providerMetadata }
+              : {}),
           });
           onEvent?.({
             type: "tool-call",
@@ -363,29 +522,22 @@ export async function runAgentTurn(
           break;
         }
         case "finish-step": {
+          totalSteps += 1;
+          const stepUsage = toTokenUsage(chunk.usage);
+          streamStepUsage = addTokenUsage(streamStepUsage, stepUsage);
           onEvent?.({
             type: "step-finish",
             finishReason: normalizeFinishReason(chunk.finishReason),
-            usage: toTokenUsage(chunk.usage),
+            usage: stepUsage,
           });
           break;
         }
         case "abort": {
-          onEvent?.({
-            type: "finish",
-            status: "aborted",
-            finishReason: "other",
-            usage: totalUsage,
-          });
-          return {
-            text: finalText,
-            parts,
-            status: "aborted",
-            finishReason: "other",
-            usage: totalUsage,
-            pendingApprovals: [],
-            responseMessages: generatedMessages,
-          };
+          return finishTurn(
+            "aborted",
+            "other",
+            addTokenUsage(totalUsage, streamStepUsage),
+          );
         }
         case "error": {
           streamError =
@@ -402,48 +554,45 @@ export async function runAgentTurn(
     }
 
     if (abortSignal?.aborted) {
-      onEvent?.({
-        type: "finish",
-        status: "aborted",
-        finishReason: "other",
-        usage: totalUsage,
-      });
-      return {
-        text: finalText,
-        parts,
-        status: "aborted",
-        finishReason: "other",
-        usage: totalUsage,
-        pendingApprovals: [],
-        responseMessages: generatedMessages,
-      };
+      return finishTurn(
+        "aborted",
+        "other",
+        addTokenUsage(totalUsage, streamStepUsage),
+      );
     }
 
     if (streamError) {
-      onEvent?.({
-        type: "finish",
-        status: "error",
-        finishReason: "error",
-        usage: totalUsage,
-      });
-      return {
-        text: finalText,
-        parts,
-        status: "error",
-        finishReason: "error",
-        usage: totalUsage,
-        pendingApprovals: [],
-        responseMessages: generatedMessages,
-      };
+      return finishTurn(
+        "error",
+        "error",
+        addTokenUsage(totalUsage, streamStepUsage),
+      );
     }
 
-    const [usage, finishReason, stoppedBy, responseMessages] =
-      await Promise.all([
+    let usage: Awaited<typeof streamResult.usage>;
+    let finishReason: Awaited<typeof streamResult.finishReason>;
+    let stoppedBy: Awaited<typeof streamResult.stoppedBy>;
+    let responseMessages: Awaited<typeof streamResult.responseMessages>;
+    try {
+      [usage, finishReason, stoppedBy, responseMessages] = await Promise.all([
         streamResult.usage,
         streamResult.finishReason,
         streamResult.stoppedBy,
         streamResult.responseMessages,
       ]);
+    } catch (error) {
+      if (
+        abortSignal?.aborted ||
+        (error instanceof Error && error.name === "AbortError")
+      ) {
+        return finishTurn(
+          "aborted",
+          "other",
+          addTokenUsage(totalUsage, streamStepUsage),
+        );
+      }
+      throw error;
+    }
 
     totalUsage = addTokenUsage(totalUsage, toTokenUsage(usage));
     finalReason = normalizeFinishReason(finishReason);
@@ -455,29 +604,31 @@ export async function runAgentTurn(
 
     if (stoppedBy === "approval" && pendingApprovals.length > 0) {
       if (!onApprovalRequest) {
-        onEvent?.({
-          type: "finish",
-          status: "complete",
-          finishReason: finalReason,
+        return finishTurn(
+          "complete",
+          finalReason,
+          totalUsage,
           stoppedBy,
-          usage: totalUsage,
-        });
-        return {
-          text: finalText,
-          parts,
-          status: "complete",
-          finishReason: finalReason,
-          stoppedBy,
-          usage: totalUsage,
           pendingApprovals,
-          responseMessages: generatedMessages,
-        };
+        );
       }
 
       const approvalResponses: ToolApprovalResponse[] = [];
       for (const req of pendingApprovals) {
         if (abortSignal?.aborted) break;
-        const decision = await onApprovalRequest(req);
+        let decision: ApprovalDecision | undefined;
+        if (req.toolName === "bash") {
+          const input = req.input as { command?: string } | undefined;
+          const policyDecision = codingAgent.bashPolicy.evaluate(
+            input?.command ?? "",
+          );
+          if (policyDecision.type === "approved") {
+            decision = { approved: true, reason: policyDecision.reason };
+          } else if (policyDecision.type === "denied") {
+            decision = { approved: false, reason: policyDecision.reason };
+          }
+        }
+        decision ??= await onApprovalRequest(req);
         if (decision.approved && decision.allowForSession) {
           codingAgent.bashPolicy.allowForSession(decision.allowForSession);
         }
@@ -490,21 +641,7 @@ export async function runAgentTurn(
       }
 
       if (abortSignal?.aborted) {
-        onEvent?.({
-          type: "finish",
-          status: "aborted",
-          finishReason: "other",
-          usage: totalUsage,
-        });
-        return {
-          text: finalText,
-          parts,
-          status: "aborted",
-          finishReason: "other",
-          usage: totalUsage,
-          pendingApprovals: [],
-          responseMessages: generatedMessages,
-        };
+        return finishTurn("aborted", "other", totalUsage);
       }
 
       const approvalMessage: ModelMessage = {
@@ -513,26 +650,18 @@ export async function runAgentTurn(
       };
       conversation.push(approvalMessage);
       generatedMessages.push(approvalMessage);
+
+      if (totalSteps >= maxSteps) {
+        return finishTurn(
+          "complete",
+          finalReason,
+          totalUsage,
+          "stop-condition",
+        );
+      }
       continue;
     }
 
-    onEvent?.({
-      type: "finish",
-      status: "complete",
-      finishReason: finalReason,
-      stoppedBy: finalStoppedBy,
-      usage: totalUsage,
-    });
-
-    return {
-      text: finalText,
-      parts,
-      status: "complete",
-      finishReason: finalReason,
-      stoppedBy: finalStoppedBy,
-      usage: totalUsage,
-      pendingApprovals: [],
-      responseMessages: generatedMessages,
-    };
+    return finishTurn("complete", finalReason, totalUsage, finalStoppedBy);
   }
 }

@@ -1,6 +1,10 @@
 import { resolveWorkspacePath } from "@fujincode/shared";
 import { tool } from "ai";
 import { z } from "zod";
+import { createUnifiedDiff } from "./diff.ts";
+
+const MAX_FILE_BYTES = 2 * 1024 * 1024;
+const BINARY_PROBE_BYTES = 8192;
 
 export function createEditFileTool(workspaceRoot: string) {
   return tool({
@@ -27,7 +31,23 @@ export function createEditFileTool(workspaceRoot: string) {
           return { error: `File not found: ${path}` };
         }
 
+        if (file.size > MAX_FILE_BYTES) {
+          return {
+            error: `File too large to edit (${file.size} bytes, max ${MAX_FILE_BYTES} bytes): ${path}`,
+          };
+        }
+
+        const probe = new Uint8Array(
+          await file.slice(0, BINARY_PROBE_BYTES).arrayBuffer(),
+        );
+        if (probe.includes(0)) {
+          return { error: `Cannot edit binary file: ${path}` };
+        }
+
         const current = await file.text();
+        if (current.includes("\0")) {
+          return { error: `Cannot edit binary file: ${path}` };
+        }
         const parts = current.split(oldText);
         const occurrences = parts.length - 1;
 
@@ -45,7 +65,16 @@ export function createEditFileTool(workspaceRoot: string) {
           : `${parts[0]}${newText}${parts.slice(1).join(oldText)}`;
 
         await Bun.write(resolved, updated);
-        return { path, replacements: replaceAll ? occurrences : 1 };
+        const patch = createUnifiedDiff(path, current, updated);
+
+        return {
+          path,
+          replacements: replaceAll ? occurrences : 1,
+          diff: patch.diff,
+          additions: patch.additions,
+          deletions: patch.deletions,
+          ...(patch.truncated ? { diffTruncated: true } : {}),
+        };
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         return { error: `Failed to edit file: ${message}` };
