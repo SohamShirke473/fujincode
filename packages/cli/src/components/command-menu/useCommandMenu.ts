@@ -1,7 +1,10 @@
 import { useKeyboard } from "@opentui/react";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useKeyboardLayer } from "../../providers/index.ts";
 import { COMMANDS } from "./commands.ts";
 import type { Command, CommandContext } from "./types.ts";
+
+const COMMAND_MENU_LAYER_ID = "command-menu";
 
 export interface UseCommandMenuOptions {
   commands?: Command[];
@@ -17,6 +20,7 @@ export function useCommandMenu({
   const [isOpen, setIsOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const { push, pop, isTopLayer } = useKeyboardLayer();
 
   const filteredCommands = useMemo(() => {
     const normalized = query.trim().toLowerCase();
@@ -62,8 +66,21 @@ export function useCommandMenu({
     return true;
   }, [executeCommand, filteredCommands, selectedIndex]);
 
-  useKeyboard((key) => {
+  useEffect(() => {
     if (!isOpen) return;
+
+    push(COMMAND_MENU_LAYER_ID, () => {
+      close();
+      return true;
+    });
+
+    return () => {
+      pop(COMMAND_MENU_LAYER_ID);
+    };
+  }, [isOpen, push, pop, close]);
+
+  useKeyboard((key) => {
+    if (!isOpen || !isTopLayer(COMMAND_MENU_LAYER_ID)) return;
 
     if (key.name === "escape") {
       key.preventDefault();

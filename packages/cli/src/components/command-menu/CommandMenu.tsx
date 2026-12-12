@@ -1,5 +1,6 @@
 import { type ScrollBoxRenderable, TextAttributes } from "@opentui/core";
 import { useEffect, useRef } from "react";
+import { useTheme } from "../../providers/index.ts";
 import type { Command } from "./types.ts";
 
 const MAX_VISIBLE_COMMANDS = 8;
@@ -16,6 +17,7 @@ export function CommandMenu({
   selectedIndex,
 }: CommandMenuProps) {
   const scrollboxRef = useRef<ScrollBoxRenderable>(null);
+  const { colors } = useTheme();
 
   useEffect(() => {
     const scrollbox = scrollboxRef.current;
@@ -47,7 +49,7 @@ export function CommandMenu({
       width="100%"
       border
       borderStyle="single"
-      borderColor="#3b82f6"
+      borderColor={colors.border}
       flexDirection="column"
     >
       {commands.length === 0 ? (
@@ -66,17 +68,19 @@ export function CommandMenu({
                 flexDirection="row"
                 gap={2}
                 paddingX={1}
-                backgroundColor={isSelected ? "#1e3a8a" : "transparent"}
+                backgroundColor={
+                  isSelected ? colors.selectionBg : "transparent"
+                }
               >
                 <text
-                  fg={isSelected ? "#ffffff" : "#e5e7eb"}
+                  fg={isSelected ? colors.selectionFg : colors.text}
                   attributes={
                     isSelected ? TextAttributes.BOLD : TextAttributes.NONE
                   }
                 >
                   {`${isSelected ? "▶" : " "} ${cmd.value.padEnd(maxCommandWidth)}`}
                 </text>
-                <text fg={isSelected ? "#93c5fd" : "#6b7280"}>
+                <text fg={isSelected ? colors.accentMuted : colors.textMuted}>
                   {cmd.description}
                 </text>
               </box>

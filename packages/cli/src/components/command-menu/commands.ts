@@ -21,6 +21,9 @@ export const COMMANDS: Command[] = [
     name: "help",
     description: "Show available commands and shortcuts",
     value: "/help",
+    action: (ctx) => {
+      ctx.openHelp();
+    },
   },
   {
     name: "model",
@@ -41,6 +44,9 @@ export const COMMANDS: Command[] = [
     name: "status",
     description: "Show session and workspace status",
     value: "/status",
+    action: (ctx) => {
+      ctx.openStatus();
+    },
   },
   {
     name: "history",
@@ -56,11 +62,9 @@ export const COMMANDS: Command[] = [
     name: "theme",
     description: "Change the terminal color theme",
     value: "/theme",
-  },
-  {
-    name: "version",
-    description: "Show Fujin Code CLI version",
-    value: "/version",
+    action: (ctx) => {
+      ctx.openTheme();
+    },
   },
   {
     name: "exit",
