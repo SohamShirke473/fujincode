@@ -37,6 +37,12 @@ test("hello world", () => {
 });
 ```
 
+## Workflow & Testing Preferences
+
+- **Plan before coding**: For non-trivial features or architectural changes, propose a clear step-by-step implementation plan and wait for approval before writing code.
+- **Work in incremental steps**: Implement one step at a time and pause for review before moving to the next step, unless explicitly asked to run multiple steps together.
+- **High-level black-box tests only**: Keep tests simple and high-level, testing real user-facing or end-to-end behavior and non-obvious failure modes through public APIs. Do not write granular unit tests for obvious helpers, trivial getters/setters, or boilerplate.
+
 ## Type checking
 
 Use `bun check` to type check the project. It reads `tsconfig.json` and reports the same errors as `tsc`.
