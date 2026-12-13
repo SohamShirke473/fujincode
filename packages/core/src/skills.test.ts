@@ -60,7 +60,13 @@ test("discovers project + user skills, project wins, invalid skipped", async () 
     buildSystemPrompt({ agent: "plan", workspaceRoot: ws, skills }),
   ).toContain("<name>beta</name>");
 
-  const tools = createCodingTools(ws, { agent: "plan", skills }) as any;
+  const tools = createCodingTools(ws, {
+    agent: "plan",
+    skills,
+  }) as unknown as Record<
+    string,
+    { execute: (...args: unknown[]) => Promise<Record<string, string>> }
+  >;
   const loaded = await tools.load_skill.execute({ name: "alpha" }, {} as never);
   expect(loaded.content).toBe("PROJECT BODY");
   const missing = await tools.load_skill.execute({ name: "nope" }, {} as never);
