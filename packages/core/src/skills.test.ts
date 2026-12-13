@@ -64,7 +64,7 @@ test("discovers project + user skills, project wins, invalid skipped", async () 
     agent: "plan",
     skills,
   }) as unknown as Record<
-    string,
+    "load_skill" | "read_file",
     { execute: (...args: unknown[]) => Promise<Record<string, string>> }
   >;
   const loaded = await tools.load_skill.execute({ name: "alpha" }, {} as never);
