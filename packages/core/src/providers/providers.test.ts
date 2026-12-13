@@ -44,7 +44,10 @@ describe("BYOK providers", () => {
       configPath,
     );
 
-    expect((await stat(configPath)).mode & 0o777).toBe(0o600);
+    // NTFS has no POSIX mode bits; the file relies on the profile ACL there.
+    if (process.platform !== "win32") {
+      expect((await stat(configPath)).mode & 0o777).toBe(0o600);
+    }
 
     const fromConfig = await loadAndResolveModel({
       configPath,
@@ -239,7 +242,9 @@ describe("BYOK providers", () => {
     expect(saved.customProviders.vllm?.baseURL).toBe(
       "http://localhost:8000/v1",
     );
-    expect((await stat(configPath)).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") {
+      expect((await stat(configPath)).mode & 0o777).toBe(0o600);
+    }
 
     // Removing the default provider's key falls back to another configured provider
     const afterRemove = await removeProviderApiKey("anthropic", configPath);

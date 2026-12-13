@@ -45,12 +45,23 @@ test("rejects parent directory traversal and absolute paths outside workspace", 
   expect(await isWithinWorkspace(rootDir, "../secret.txt")).toBe(false);
 });
 
+async function trySymlink(target: string, path: string): Promise<boolean> {
+  try {
+    await symlink(target, path);
+    return true;
+  } catch (err) {
+    // Windows requires Developer Mode or admin for symlinks.
+    if (process.platform === "win32") return false;
+    throw err;
+  }
+}
+
 test("rejects symlinks pointing outside workspace", async () => {
   const secretFile = join(outsideDir, "secret.txt");
   await writeFile(secretFile, "top-secret");
 
   const escapeLink = join(rootDir, "escape.txt");
-  await symlink(secretFile, escapeLink);
+  if (!(await trySymlink(secretFile, escapeLink))) return;
 
   await expect(
     resolveWorkspacePath(rootDir, "escape.txt"),
@@ -62,7 +73,15 @@ test("rejects symlinks pointing outside workspace", async () => {
 test("rejects dangling symlinks targeting outside workspace and allows '..'-prefixed local names", async () => {
   const canonicalRoot = await resolveWorkspaceRoot(rootDir);
   const danglingOutside = join(rootDir, "dangling-escape.txt");
-  await symlink(join(outsideDir, "future-secret.txt"), danglingOutside);
+  if (
+    !(await trySymlink(join(outsideDir, "future-secret.txt"), danglingOutside))
+  ) {
+    // Symlink creation unavailable (e.g. Windows without Developer Mode);
+    // the '..env' assertion below still applies.
+    const dotDotFile = await resolveWorkspacePath(rootDir, "..env");
+    expect(dotDotFile).toBe(join(canonicalRoot, "..env"));
+    return;
+  }
 
   await expect(
     resolveWorkspacePath(rootDir, "dangling-escape.txt"),

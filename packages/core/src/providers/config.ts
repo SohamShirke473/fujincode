@@ -58,7 +58,10 @@ export async function writeFileAtomic(
     } finally {
       await handle.close();
     }
-    if (mode !== undefined) {
+    // POSIX permission bits are meaningless on NTFS (chmod only toggles the
+    // read-only flag there); on Windows the file relies on the user-profile
+    // directory ACL for protection.
+    if (mode !== undefined && process.platform !== "win32") {
       await chmod(tempPath, mode);
     }
     await rename(tempPath, filePath);

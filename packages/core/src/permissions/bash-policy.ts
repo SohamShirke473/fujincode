@@ -44,8 +44,22 @@ const DESTRUCTIVE_PATTERNS: ReadonlyArray<{
     reason: "Blocked fork bomb pattern",
   },
   {
-    pattern: /\b(shutdown|reboot|poweroff|halt)\b/,
+    pattern:
+      /\b(shutdown(\.exe)?\b[^\n]*(\/(s|r|p|h|a)\b|-h\b|-r\b|-s\b)|reboot|poweroff|halt|stop-computer|restart-computer)\b/i,
     reason: "Blocked system power control command",
+  },
+  {
+    // Windows drive-root / home recursive deletes (PowerShell + cmd forms).
+    // Segment-level checks refine this, but the raw pattern blocks `allow-all`.
+    pattern:
+      /\b(remove-item|rm|ri|del|erase|rmdir|rd)\b[^\n]*\s([a-z]:\\(\*|\s|$)|%userprofile%(%|\\|\s|$)|%homepath%|~\\?(\s|$|\*)|\$env:(userprofile|home)\b|\$home\b)/i,
+    reason:
+      "Blocked destructive delete targeting a drive root or home directory",
+  },
+  {
+    pattern:
+      /\b(format\s+[a-z]:|format-volume|clear-disk|initialize-disk|diskpart)\b/i,
+    reason: "Blocked disk formatting command",
   },
   {
     pattern: /\bchmod\s+(-[a-zA-Z]*R[a-zA-Z]*\s+)?777\s+\/(\s|$)/,
@@ -62,6 +76,13 @@ const SAFE_READONLY_PREFIXES = [
   "wc",
   "which",
   "echo",
+  // PowerShell equivalents (cmdlets are case-insensitive; prefix match is too)
+  "get-childitem",
+  "get-location",
+  "get-content",
+  "get-item",
+  "select-string",
+  "test-path",
   "git status",
   "git diff",
   "git log",
@@ -81,8 +102,11 @@ function normalizeCommand(command: string): string {
 function matchesPrefix(command: string, prefix: string): boolean {
   const normalizedPrefix = normalizeCommand(prefix);
   if (!normalizedPrefix) return false;
+  // Case-insensitive: PowerShell cmdlets/aliases are case-insensitive.
+  const lowerCommand = command.toLowerCase();
+  const lowerPrefix = normalizedPrefix.toLowerCase();
   return (
-    command === normalizedPrefix || command.startsWith(`${normalizedPrefix} `)
+    lowerCommand === lowerPrefix || lowerCommand.startsWith(`${lowerPrefix} `)
   );
 }
 
@@ -267,10 +291,101 @@ function isRootOrHomeTarget(target: string): boolean {
   return posix.normalize(trimmed) === "/";
 }
 
+function isWindowsRootOrHomeTarget(target: string): boolean {
+  const t = target
+    .replace(/^['"]|['"]$/g, "")
+    .trim()
+    .toLowerCase();
+  if (!t) return false;
+  if (
+    t === "~" ||
+    t === "~\\" ||
+    t === "~\\*" ||
+    t === "%userprofile%" ||
+    t === "%userprofile%\\" ||
+    t === "%userprofile%\\*" ||
+    t === "%homepath%" ||
+    t === "$env:userprofile" ||
+    t === "$env:home" ||
+    t === "$home" ||
+    t === "\\" ||
+    t === "\\*"
+  ) {
+    return true;
+  }
+  // Bare drive root: C:, C:\, C:\*
+  return /^[a-z]:\\?\*?$/.test(t);
+}
+
+function checkWindowsDestructiveSegment(effective: string[]): string | null {
+  const rawCmd = effective[0];
+  if (!rawCmd) return null;
+  const cmd = (rawCmd.split(/[\\/]/).pop() ?? "")
+    .toLowerCase()
+    .replace(/\.exe$/, "");
+  const args = effective.slice(1);
+  const lowerArgs = args.map((a) => a.toLowerCase());
+
+  if (
+    cmd === "shutdown" ||
+    cmd === "stop-computer" ||
+    cmd === "restart-computer"
+  ) {
+    return "Blocked system power control command";
+  }
+  if (
+    cmd === "format" ||
+    cmd === "format-volume" ||
+    cmd === "clear-disk" ||
+    cmd === "initialize-disk" ||
+    cmd === "diskpart"
+  ) {
+    return "Blocked disk formatting command";
+  }
+
+  if (
+    cmd === "remove-item" ||
+    cmd === "rm" ||
+    cmd === "ri" ||
+    cmd === "del" ||
+    cmd === "erase" ||
+    cmd === "rmdir" ||
+    cmd === "rd"
+  ) {
+    const hasRecursive =
+      lowerArgs.includes("-recurse") ||
+      lowerArgs.includes("-r") ||
+      lowerArgs.includes("/s");
+    const hasForce =
+      lowerArgs.includes("-force") ||
+      lowerArgs.includes("-f") ||
+      lowerArgs.includes("/f") ||
+      lowerArgs.includes("/q");
+    const targets = args.filter(
+      (a) => !a.startsWith("-") && !a.startsWith("/"),
+    );
+    if (hasRecursive && hasForce && targets.some(isWindowsRootOrHomeTarget)) {
+      return "Blocked destructive recursive delete targeting a drive root or home directory";
+    }
+    // `del /f /s <root>` style without explicit recurse token
+    if (
+      targets.some(isWindowsRootOrHomeTarget) &&
+      (lowerArgs.includes("/s") || lowerArgs.includes("-recurse"))
+    ) {
+      return "Blocked destructive recursive delete targeting a drive root or home directory";
+    }
+  }
+
+  return null;
+}
+
 function checkDestructiveSegment(tokens: string[]): string | null {
   const effective = stripLeadingEnvAndWrappers(tokens);
   const rawCmd = effective[0];
   if (!rawCmd) return null;
+
+  const windowsReason = checkWindowsDestructiveSegment(effective);
+  if (windowsReason) return windowsReason;
 
   const cmd = basename(rawCmd);
   const args = effective.slice(1);

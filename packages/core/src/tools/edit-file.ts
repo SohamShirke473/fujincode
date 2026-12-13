@@ -48,7 +48,18 @@ export function createEditFileTool(workspaceRoot: string) {
         if (current.includes("\0")) {
           return { error: `Cannot edit binary file: ${path}` };
         }
-        const parts = current.split(oldText);
+        // CRLF tolerance: models usually emit \n, but Windows-authored files
+        // are often \r\n. Retry the match/new text in the file's own EOL.
+        let searchText = oldText;
+        let replacementText = newText;
+        if (!current.includes(oldText) && current.includes("\r\n")) {
+          const crlfOld = oldText.replace(/\r?\n/g, "\r\n");
+          if (current.includes(crlfOld)) {
+            searchText = crlfOld;
+            replacementText = newText.replace(/\r?\n/g, "\r\n");
+          }
+        }
+        const parts = current.split(searchText);
         const occurrences = parts.length - 1;
 
         if (occurrences === 0) {
@@ -61,8 +72,8 @@ export function createEditFileTool(workspaceRoot: string) {
         }
 
         const updated = replaceAll
-          ? parts.join(newText)
-          : `${parts[0]}${newText}${parts.slice(1).join(oldText)}`;
+          ? parts.join(replacementText)
+          : `${parts[0]}${replacementText}${parts.slice(1).join(searchText)}`;
 
         await Bun.write(resolved, updated);
         const patch = createUnifiedDiff(path, current, updated);

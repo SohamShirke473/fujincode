@@ -9,7 +9,11 @@ import {
   createUnifiedDiff,
   createWebFetchTool,
   createWebSearchTool,
+  resolveShellInvocation,
 } from "./index.ts";
+
+const isWindows = process.platform === "win32";
+const sleepCommand = isWindows ? "Start-Sleep -Seconds 5" : "sleep 5";
 
 const tempDirs: string[] = [];
 const ctx = { toolCallId: "test", messages: [], context: {} };
@@ -31,7 +35,14 @@ describe("coding tools", () => {
     const workspace = await makeTempDir();
     const outside = await makeTempDir();
     await Bun.write(join(outside, "secret.txt"), "secret");
-    await symlink(join(outside, "secret.txt"), join(workspace, "leak.txt"));
+    let symlinkOk = true;
+    try {
+      await symlink(join(outside, "secret.txt"), join(workspace, "leak.txt"));
+    } catch (err) {
+      // Windows requires Developer Mode/admin for symlinks.
+      if (!isWindows) throw err;
+      symlinkOk = false;
+    }
 
     const tools = createFileTools(workspace);
     await tools.write_file.execute(
@@ -96,9 +107,27 @@ describe("coding tools", () => {
       "error" in
         (await tools.read_file.execute({ path: "../secret.txt" }, ctx)),
     ).toBe(true);
-    expect(
-      "error" in (await tools.read_file.execute({ path: "leak.txt" }, ctx)),
-    ).toBe(true);
+    if (symlinkOk) {
+      expect(
+        "error" in (await tools.read_file.execute({ path: "leak.txt" }, ctx)),
+      ).toBe(true);
+    }
+
+    // CRLF files: \n oldText still matches, CRLF endings are preserved
+    await Bun.write(join(workspace, "crlf.txt"), "line1\r\nline2\r\nline3\r\n");
+    const crlfEdited = await tools.edit_file.execute(
+      {
+        path: "crlf.txt",
+        oldText: "line1\nline2",
+        newText: "changed\nline2",
+        replaceAll: false,
+      },
+      ctx,
+    );
+    expect(crlfEdited).toMatchObject({ replacements: 1 });
+    expect(await Bun.file(join(workspace, "crlf.txt")).text()).toBe(
+      "changed\r\nline2\r\nline3\r\n",
+    );
     expect(
       "error" in
         (await tools.write_file.execute(
@@ -158,7 +187,10 @@ describe("coding tools", () => {
 
     const startedAt = Date.now();
     expect(
-      await bash.execute({ command: "sleep 5; echo late", timeoutMs: 80 }, ctx),
+      await bash.execute(
+        { command: `${sleepCommand}; echo late`, timeoutMs: 80 },
+        ctx,
+      ),
     ).toMatchObject({ timedOut: true });
     expect(Date.now() - startedAt).toBeLessThan(1000);
 
@@ -166,10 +198,19 @@ describe("coding tools", () => {
     setTimeout(() => controller.abort(), 60);
     expect(
       await bash.execute(
-        { command: "sleep 5" },
+        { command: sleepCommand },
         { ...ctx, abortSignal: controller.signal },
       ),
     ).toEqual({ error: "Command aborted" });
+
+    // Windows destructive commands are denied regardless of host platform
+    expect(policy.evaluate("Remove-Item -Recurse -Force C:\\").type).toBe(
+      "denied",
+    );
+    expect(policy.evaluate("rmdir /s /q C:\\").type).toBe("denied");
+    expect(policy.evaluate("format D:").type).toBe("denied");
+    expect(policy.evaluate("Stop-Computer").type).toBe("denied");
+    expect(policy.evaluate("Get-ChildItem").type).toBe("approved");
 
     // Safe-readonly hardening blocks dangerous flags on git/bun even in allow-safe
     expect(policy.evaluate("git diff --output=/tmp/out").type).toBe(
@@ -190,6 +231,44 @@ describe("coding tools", () => {
     expect(policy.evaluate("ls & rm -rf src").type).toBe("user-approval");
     expect(policy.evaluate("cat foo\nbar").type).toBe("user-approval");
     expect(policy.evaluate("git push origin main").type).toBe("user-approval");
+  });
+
+  test("shell resolution picks sh, PowerShell, or FUJIN_SHELL override", () => {
+    expect(
+      resolveShellInvocation("echo hi", { platform: "linux", env: {} }).argv,
+    ).toEqual(["sh", "-c", "echo hi"]);
+    expect(
+      resolveShellInvocation("echo hi", {
+        platform: "win32",
+        env: {},
+        which: () => "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+      }).argv,
+    ).toEqual([
+      "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      "echo hi",
+    ]);
+    expect(
+      resolveShellInvocation("echo hi", {
+        platform: "win32",
+        env: {},
+        which: () => null,
+      }).argv,
+    ).toEqual([
+      "powershell.exe",
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      "echo hi",
+    ]);
+    expect(
+      resolveShellInvocation("echo hi", {
+        platform: "win32",
+        env: { FUJIN_SHELL: "C:\\Program Files\\Git\\bin\\bash.exe" },
+      }).argv,
+    ).toEqual(["C:\\Program Files\\Git\\bin\\bash.exe", "-c", "echo hi"]);
   });
 
   test("web_fetch blocks SSRF/redirects, strips whitespace-closing scripts, and web_search aligns results", async () => {

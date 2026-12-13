@@ -2,6 +2,7 @@ import { resolveWorkspacePath } from "@fujincode/shared";
 import { tool } from "ai";
 import { z } from "zod";
 import type { BashPermissionPolicy } from "../permissions/bash-policy.ts";
+import { describeShell, resolveShellInvocation } from "./shell.ts";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_TIMEOUT_MS = 120_000;
@@ -12,7 +13,11 @@ const PIPE_CLOSE_GRACE_MS = 200;
 export interface BashToolOptions {
   readonly policy?: BashPermissionPolicy;
   readonly defaultTimeoutMs?: number;
+  /** sh-style shell executable (e.g. Git Bash `bash`); overrides `FUJIN_SHELL`. */
+  readonly shell?: string;
 }
+
+export { resolveShellInvocation, type ShellInvocation } from "./shell.ts";
 
 async function readStreamBounded(
   stream: ReadableStream<Uint8Array>,
@@ -72,8 +77,7 @@ export function createBashTool(
   const defaultTimeout = options.defaultTimeoutMs ?? DEFAULT_TIMEOUT_MS;
 
   return tool({
-    description:
-      "Execute a shell command inside the workspace. Returns exitCode, stdout, and stderr.",
+    description: `Execute a shell command inside the workspace. Shell: ${describeShell({ shell: options.shell })}. Returns exitCode, stdout, and stderr.`,
     inputSchema: z.object({
       command: z.string().min(1).describe("Shell command to execute"),
       cwd: z
@@ -123,15 +127,40 @@ export function createBashTool(
         resolveCancelPipes = resolve;
       });
 
-      const proc = Bun.spawn(["sh", "-c", command], {
+      const invocation = resolveShellInvocation(command, {
+        shell: options.shell,
+      });
+      const proc = Bun.spawn([...invocation.argv], {
         cwd: resolvedCwd,
         stdout: "pipe",
         stderr: "pipe",
+        // POSIX: own process group so the whole tree can be signalled.
+        // Windows: taskkill /T handles the tree (see sendSignal).
         detached: process.platform !== "win32",
       });
 
       const sendSignal = (signal: "SIGTERM" | "SIGKILL") => {
-        if (process.platform !== "win32" && proc.pid > 0) {
+        if (process.platform === "win32") {
+          if (proc.pid > 0) {
+            try {
+              // Terminate the shell and every process it spawned.
+              Bun.spawnSync(
+                ["taskkill", "/pid", String(proc.pid), "/t", "/f"],
+                { stdout: "ignore", stderr: "ignore" },
+              );
+              return;
+            } catch {
+              // taskkill unavailable/failed; fall back to direct kill
+            }
+          }
+          try {
+            proc.kill();
+          } catch {
+            // Process may have already exited
+          }
+          return;
+        }
+        if (proc.pid > 0) {
           try {
             process.kill(-proc.pid, signal);
             return;

@@ -10,6 +10,14 @@ A fast, bring-your-own-key (BYOK) terminal AI coding agent built with Bun, AI SD
 curl -fsSL https://raw.githubusercontent.com/SohamShirke473/fujincode/main/install.sh | sh
 ```
 
+### Windows (PowerShell, zero dependencies)
+
+```powershell
+irm https://raw.githubusercontent.com/SohamShirke473/fujincode/main/install.ps1 | iex
+```
+
+Installs `fujin.exe` (+ `fujincode.exe` alias) to `%LOCALAPPDATA%\Programs\Fujin` and adds it to your user PATH — open a new terminal afterwards. Windows Terminal is recommended. The `bash` tool runs via PowerShell 7 (`pwsh`) if installed, otherwise Windows PowerShell; set `FUJIN_SHELL` to a Git Bash `bash.exe` path to use POSIX shell instead.
+
 ### Build & install locally from source
 
 Requires [Bun](https://bun.sh) `>= 1.3.14`.
@@ -42,6 +50,8 @@ export ANTHROPIC_API_KEY="..."
 export OPENROUTER_API_KEY="..."
 ```
 
+Windows PowerShell: `$env:GEMINI_API_KEY = "..."` (likewise for the others), or just use `/settings` in the app.
+
 ## Features
 
 - **BYOK Providers**: OpenAI, Anthropic, Google Gemini, OpenRouter, and custom OpenAI-compatible endpoints, with live model discovery.
@@ -71,3 +81,12 @@ bun run install:local  # Build & install to ~/.local/bin/fujin
 bun test               # Run tests
 bun run verify         # Lint + typecheck
 ```
+
+Cross-compile for Windows from any OS (fetches the Windows OpenTUI native lib once):
+
+```bash
+bun install --os="*" --cpu="*" "@opentui/core@0.9.13" --no-save
+bun run scripts/build-bin.ts --target windows-x64    # add --target windows-arm64 for ARM64
+```
+
+> The `@opentui/core` version must match `packages/cli`'s dependency. CI (`.github/workflows/ci.yml`) runs the full suite on `windows-latest` and uploads a downloadable `fujin.exe` artifact on every push.

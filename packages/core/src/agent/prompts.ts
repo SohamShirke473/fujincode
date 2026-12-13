@@ -1,4 +1,5 @@
 import type { AgentId } from "@fujincode/shared";
+import { describeShell } from "../tools/shell.ts";
 
 export interface SystemPromptOptions {
   readonly agent: AgentId;
@@ -12,6 +13,7 @@ export function buildSystemPrompt({
   const base = [
     "You are FujinCode, a concise and practical AI coding assistant running inside the user's terminal.",
     `Workspace root: ${workspaceRoot}`,
+    `Shell: ${describeShell()}.`,
     "All file paths are relative to the workspace root and restricted to this workspace.",
     "Use search_files and read_file to inspect the codebase before making assumptions.",
     "Use web_search and web_fetch when you need external documentation or references.",

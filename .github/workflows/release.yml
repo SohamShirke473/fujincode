@@ -14,7 +14,35 @@ permissions:
   contents: write
 
 jobs:
+  windows-smoke:
+    name: Windows build + smoke test
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Verify & test on Windows
+        run: |
+          bun run verify
+          bun test
+
+      - name: Build & smoke test Windows binary
+        shell: pwsh
+        run: |
+          bun run scripts/build-bin.ts --target windows-x64
+          & ./dist/release/fujin-windows-x64/fujin.exe --version
+          & ./dist/release/fujin-windows-x64/fujin.exe --help
+
   release:
+    needs: windows-smoke
     runs-on: ubuntu-latest
     steps:
       - name: Checkout

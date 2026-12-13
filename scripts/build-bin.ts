@@ -4,9 +4,12 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
+  openSync,
   readdirSync,
+  readFileSync,
+  writeSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 
 type BunCompileTarget =
   | "bun-darwin-arm64"
@@ -15,7 +18,8 @@ type BunCompileTarget =
   | "bun-linux-arm64"
   | "bun-linux-x64-musl"
   | "bun-linux-arm64-musl"
-  | "bun-windows-x64";
+  | "bun-windows-x64"
+  | "bun-windows-arm64";
 
 interface TargetSpec {
   readonly id: string;
@@ -70,6 +74,12 @@ const TARGETS: Record<string, TargetSpec> = {
     id: "windows-x64",
     bunTarget: "bun-windows-x64",
     opentuiPkg: "@opentui/core-win32-x64",
+    binaryName: "fujin.exe",
+  },
+  "windows-arm64": {
+    id: "windows-arm64",
+    bunTarget: "bun-windows-arm64",
+    opentuiPkg: "@opentui/core-win32-arm64",
     binaryName: "fujin.exe",
   },
 };
@@ -150,6 +160,34 @@ export async function buildBinary(options: {
     define["process.env.OPENTUI_LIBC"] = JSON.stringify(spec.libc);
   }
 
+  // Cross-compiling needs the target's OpenTUI native package installed,
+  // which a plain `bun install` does not fetch (os/cpu-gated optional deps).
+  if (!findOpentuiNativeDir(spec.opentuiPkg)) {
+    let version = "0.9.13";
+    try {
+      const pkg = JSON.parse(
+        readFileSync(
+          join(
+            REPO_ROOT,
+            "packages",
+            "cli",
+            "node_modules",
+            "@opentui",
+            "core",
+            "package.json",
+          ),
+          "utf8",
+        ),
+      ) as { version?: string };
+      if (pkg.version) version = pkg.version;
+    } catch {
+      // Fall back to the pinned version above
+    }
+    throw new Error(
+      `Missing native package ${spec.opentuiPkg} needed to build ${spec.id}. Install all platforms once:\n  bun install --os="*" --cpu="*" "@opentui/core@${version}" --no-save`,
+    );
+  }
+
   console.log(`Compiling ${spec.id} -> ${outfile}`);
 
   const result = await Bun.build({
@@ -181,6 +219,106 @@ export async function buildBinary(options: {
   return { outfile, outdir, spec };
 }
 
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(buf: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (const byte of buf) {
+    const entry = CRC_TABLE[(crc ^ byte) & 0xff] ?? 0;
+    crc = entry ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+/**
+ * Writes a STORE-method zip of `folderDir` (named `folderName/` inside the
+ * archive) with no external `zip` dependency — `zip` is not present on
+ * Windows hosts or minimal CI images. Release binaries are already
+ * compressed executables, so storing is fine.
+ */
+function writeZipArchive(
+  zipPath: string,
+  folderName: string,
+  folderDir: string,
+): void {
+  const files: string[] = [];
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) walk(join(dir, entry.name));
+      else if (entry.isFile()) files.push(join(dir, entry.name));
+    }
+  };
+  walk(folderDir);
+  files.sort();
+
+  const fd = openSync(zipPath, "w");
+  const central: Buffer[] = [];
+  let offset = 0;
+  const dosTime = 0;
+  const dosDate = ((2026 - 1980) << 9) | (1 << 5) | 1; // 2026-01-01
+
+  for (const file of files) {
+    const arcName = `${folderName}/${relative(folderDir, file).split(sep).join("/")}`;
+    const nameBuf = Buffer.from(arcName, "utf8");
+    const data = readFileSync(file);
+    const crc = crc32(data);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4); // version needed
+    local.writeUInt16LE(0x0800, 6); // UTF-8 filename flag
+    local.writeUInt16LE(0, 8); // method: store
+    local.writeUInt16LE(dosTime, 10);
+    local.writeUInt16LE(dosDate, 12);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    local.writeUInt16LE(0, 28);
+    writeSync(fd, local);
+    writeSync(fd, nameBuf);
+    writeSync(fd, data);
+
+    const cen = Buffer.alloc(46);
+    cen.writeUInt32LE(0x02014b50, 0);
+    cen.writeUInt16LE(20, 4); // made by
+    cen.writeUInt16LE(20, 6); // needed
+    cen.writeUInt16LE(0x0800, 8);
+    cen.writeUInt16LE(0, 10);
+    cen.writeUInt16LE(dosTime, 12);
+    cen.writeUInt16LE(dosDate, 14);
+    cen.writeUInt32LE(crc, 16);
+    cen.writeUInt32LE(data.length, 20);
+    cen.writeUInt32LE(data.length, 24);
+    cen.writeUInt16LE(nameBuf.length, 28);
+    cen.writeUInt32LE(offset, 42);
+    central.push(Buffer.concat([cen, nameBuf]));
+
+    offset += local.length + nameBuf.length + data.length;
+  }
+
+  const centralStart = offset;
+  for (const chunk of central) {
+    writeSync(fd, chunk);
+    offset += chunk.length;
+  }
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(files.length, 8);
+  end.writeUInt16LE(files.length, 10);
+  end.writeUInt32LE(offset - centralStart, 12);
+  end.writeUInt32LE(centralStart, 16);
+  writeSync(fd, end);
+  return;
+}
+
 async function archiveRelease(
   outdir: string,
   targetId: string,
@@ -189,15 +327,7 @@ async function archiveRelease(
   const folderName = `fujin-${targetId}`;
   if (targetId.startsWith("windows-")) {
     const zipPath = join(releaseRoot, `${folderName}.zip`);
-    const proc = Bun.spawn(["zip", "-rq", zipPath, folderName], {
-      cwd: releaseRoot,
-      stdout: "inherit",
-      stderr: "inherit",
-    });
-    const code = await proc.exited;
-    if (code !== 0) {
-      throw new Error(`zip failed with exit code ${code}`);
-    }
+    writeZipArchive(zipPath, folderName, outdir);
     return zipPath;
   }
 
@@ -218,15 +348,20 @@ async function archiveRelease(
 
 if (import.meta.main) {
   const args = process.argv.slice(2);
-  const targetIndex = args.indexOf("--target");
-  const targetArg = targetIndex >= 0 ? args[targetIndex + 1] : undefined;
+  const explicitTargets: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const next = args[i + 1];
+    if (args[i] === "--target" && next) explicitTargets.push(next);
+  }
   const buildAll = args.includes("--all");
   const shouldArchive = args.includes("--archive");
-  const releaseLayout = buildAll || shouldArchive || Boolean(targetArg);
+  const releaseLayout = buildAll || shouldArchive || explicitTargets.length > 0;
 
   const targetIds = buildAll
     ? Object.keys(TARGETS)
-    : [targetArg ?? detectHostTargetId()];
+    : explicitTargets.length > 0
+      ? explicitTargets
+      : [detectHostTargetId()];
 
   for (const targetId of targetIds) {
     const { outfile, outdir } = await buildBinary({
