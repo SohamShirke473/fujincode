@@ -5,6 +5,8 @@ import {
   type BashPermissionPolicy,
   type CreateCodingAgentOptions,
   createCodingAgent,
+  discoverInstructions,
+  discoverSkills,
   MissingApiKeyError,
   type PendingApproval,
   runAgentTurn,
@@ -164,12 +166,18 @@ export const defaultStreamResponder: StreamResponder = async ({
   onApprovalRequest,
   modelOverride,
 }) => {
+  const skills = await discoverSkills({ workspaceRoot }).catch(() => []);
+  const instructionFiles = await discoverInstructions({ workspaceRoot }).catch(
+    () => [],
+  );
   let codingAgent: ReturnType<typeof createCodingAgent>;
   try {
     codingAgent = createCodingAgent({
       workspaceRoot,
       agent,
       bashPolicy,
+      skills,
+      instructionFiles,
       ...(modelOverride
         ? { model: modelOverride }
         : {

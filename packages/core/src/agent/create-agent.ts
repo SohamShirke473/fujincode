@@ -15,11 +15,13 @@ import {
   ToolLoopAgent,
   type ToolSet,
 } from "ai";
+import type { InstructionFile } from "../instructions/index.ts";
 import {
   type BashPermissionPolicy,
   createBashPermissionPolicy,
 } from "../permissions/index.ts";
 import { type ResolveModelOptions, resolveModel } from "../providers/index.ts";
+import type { Skill } from "../skills/index.ts";
 import { type CodingToolsOptions, createCodingTools } from "../tools/index.ts";
 import {
   addTokenUsage,
@@ -36,6 +38,10 @@ export interface CreateCodingAgentOptions {
   readonly model?: LanguageModel;
   readonly provider?: ResolveModelOptions;
   readonly instructions?: string;
+  /** Skills (see `discoverSkills`) advertised to the model and loadable via `load_skill`. */
+  readonly skills?: readonly Skill[];
+  /** AGENTS.md files (see `discoverInstructions`) injected into the system prompt. */
+  readonly instructionFiles?: readonly InstructionFile[];
   readonly maxSteps?: number;
   readonly bashPolicy?: BashPermissionPolicy;
   readonly toolsOptions?: Omit<CodingToolsOptions, "agent" | "bash">;
@@ -144,12 +150,18 @@ export function createCodingAgent(
   const tools = createCodingTools(options.workspaceRoot, {
     agent: mode,
     bash: { policy: bashPolicy },
+    skills: options.skills ?? [],
     ...options.toolsOptions,
   }) as ToolSet;
 
   const instructions =
     options.instructions ??
-    buildSystemPrompt({ agent: mode, workspaceRoot: options.workspaceRoot });
+    buildSystemPrompt({
+      agent: mode,
+      workspaceRoot: options.workspaceRoot,
+      skills: options.skills ?? [],
+      instructionFiles: options.instructionFiles ?? [],
+    });
 
   const agent = new ToolLoopAgent<never, ToolSet>({
     model,

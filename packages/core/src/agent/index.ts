@@ -1,4 +1,14 @@
 export {
+  COMPACTION_MARKER,
+  type CompactConversationOptions,
+  compactConversation,
+  getContextWindow,
+  isCompactionMessage,
+  messagesSinceCompaction,
+  type ShouldCompactOptions,
+  shouldCompact,
+} from "./compact.ts";
+export {
   type AgentTurnEvent,
   type AgentTurnResult,
   type ApprovalDecision,

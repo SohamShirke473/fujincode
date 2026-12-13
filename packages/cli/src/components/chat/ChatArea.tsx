@@ -98,6 +98,16 @@ export function ChatArea({ messages, sessionId }: ChatAreaProps) {
                     message={extractErrorText(msg.parts)}
                   />
                 );
+              case "system":
+                return (
+                  <box key={msg.id} width="100%" paddingX={2} marginBottom={1}>
+                    <text fg={colors.textMuted} attributes={TextAttributes.DIM}>
+                      {
+                        "✂ Conversation compacted — earlier messages were summarized"
+                      }
+                    </text>
+                  </box>
+                );
               default:
                 return null;
             }

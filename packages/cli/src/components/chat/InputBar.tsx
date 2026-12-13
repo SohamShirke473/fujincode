@@ -1,7 +1,10 @@
+import { discoverSkills } from "@fujincode/core";
 import type { TextareaRenderable } from "@opentui/core";
-import { useRef } from "react";
-import { useDialog, useTheme } from "../../providers/index.ts";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useApp, useDialog, useTheme } from "../../providers/index.ts";
 import {
+  COMMANDS,
+  type Command,
   type CommandContext,
   CommandMenu,
   useCommandMenu,
@@ -22,13 +25,48 @@ export function InputBar({
 }: InputBarProps) {
   const dialog = useDialog();
   const { colors } = useTheme();
+  const { workspaceRoot } = useApp();
   const textareaRef = useRef<TextareaRenderable>(null);
+  const [skillCommands, setSkillCommands] = useState<Command[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    discoverSkills({ workspaceRoot })
+      .then((skills) => {
+        if (cancelled) return;
+        const taken = new Set(COMMANDS.map((c) => c.value));
+        setSkillCommands(
+          skills
+            .filter((s) => !taken.has(`/${s.name}`))
+            .map((s) => ({
+              name: s.name,
+              description: `skill · ${s.description}`,
+              value: `/${s.name}`,
+              insertText: `Use the ${s.name} skill: `,
+            })),
+        );
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceRoot]);
+
+  const commands = useMemo(
+    () => [...COMMANDS, ...skillCommands],
+    [skillCommands],
+  );
 
   const commandMenu = useCommandMenu({
+    commands,
     context: commandContext,
     disabled,
     onExecuted: () => {
       textareaRef.current?.setText("");
+    },
+    onInsertText: (text) => {
+      textareaRef.current?.setText(text);
+      textareaRef.current?.gotoBufferEnd();
     },
   });
 

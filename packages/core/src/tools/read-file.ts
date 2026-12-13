@@ -1,3 +1,5 @@
+import { realpath } from "node:fs/promises";
+import { isAbsolute, relative, resolve } from "node:path";
 import { resolveWorkspacePath } from "@fujincode/shared";
 import { tool } from "ai";
 import { z } from "zod";
@@ -15,10 +17,37 @@ async function hasNullBytePrefix(
   return probe.includes(0);
 }
 
-export function createReadFileTool(workspaceRoot: string) {
+/**
+ * Resolves an absolute path inside one of `roots` (e.g. skill directories that
+ * live outside the workspace). Returns `null` when it is not inside any root.
+ */
+async function resolveInRoots(
+  roots: readonly string[],
+  path: string,
+): Promise<string | null> {
+  if (!isAbsolute(path)) return null;
+  let canonical: string;
+  try {
+    canonical = await realpath(resolve(path));
+  } catch {
+    return null;
+  }
+  for (const root of roots) {
+    const rel = relative(root, canonical);
+    if (rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))) {
+      return canonical;
+    }
+  }
+  return null;
+}
+
+export function createReadFileTool(
+  workspaceRoot: string,
+  extraReadRoots: readonly string[] = [],
+) {
   return tool({
     description:
-      "Read the contents of a file in the workspace. Supports optional 1-indexed startLine/endLine and truncates very large files.",
+      "Read the contents of a file in the workspace (or an absolute path inside a loaded skill directory). Supports optional 1-indexed startLine/endLine and truncates very large files.",
     inputSchema: z.object({
       path: z.string().min(1).describe("Relative path to the file to read"),
       startLine: z
@@ -36,7 +65,9 @@ export function createReadFileTool(workspaceRoot: string) {
     }),
     execute: async ({ path, startLine, endLine }) => {
       try {
-        const resolved = await resolveWorkspacePath(workspaceRoot, path);
+        const resolved =
+          (await resolveInRoots(extraReadRoots, path)) ??
+          (await resolveWorkspacePath(workspaceRoot, path));
         const file = Bun.file(resolved);
 
         if (!(await file.exists())) {

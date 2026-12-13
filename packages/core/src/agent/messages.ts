@@ -9,6 +9,11 @@ import type {
   LanguageModelUsage,
   ModelMessage,
 } from "ai";
+import {
+  getCompactionSummary,
+  isCompactionMessage,
+  messagesSinceCompaction,
+} from "./compact.ts";
 
 type AssistantContentPart = Exclude<
   AssistantModelMessage["content"],
@@ -89,8 +94,16 @@ export function toModelMessages(
 ): ModelMessage[] {
   const result: ModelMessage[] = [];
 
-  for (const message of messages) {
+  for (const message of messagesSinceCompaction(messages)) {
     if (message.role === "error") continue;
+
+    if (isCompactionMessage(message)) {
+      result.push({
+        role: "user",
+        content: `Summary of the earlier conversation (older messages were compacted):\n\n${getCompactionSummary(message)}`,
+      });
+      continue;
+    }
 
     if (message.role === "system") {
       const text = message.parts

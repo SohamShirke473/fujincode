@@ -2,10 +2,13 @@ import {
   type AgentTurnEvent,
   type ApprovalDecision,
   type BashPermissionPolicy,
+  compactConversation,
   createBashPermissionPolicy,
   generateSessionTitle,
+  messagesSinceCompaction,
   type PendingApproval,
   resolveModel,
+  shouldCompact,
 } from "@fujincode/core";
 import {
   addMessage,
@@ -35,7 +38,12 @@ import { BashApprovalDialog } from "../components/dialog/index.ts";
 import { StatusBar } from "../components/StatusBar.tsx";
 import { useAgentSwitch } from "../hooks/useAgentSwitch.ts";
 import { useAppCommands } from "../hooks/useAppCommands.tsx";
-import { useApp, useDialog, useKeyboardLayer } from "../providers/index.ts";
+import {
+  useApp,
+  useDialog,
+  useKeyboardLayer,
+  useToast,
+} from "../providers/index.ts";
 
 const GENERATION_LAYER_ID = "generation";
 
@@ -72,6 +80,7 @@ export function SessionScreen({
   const { db, workspaceRoot, env, providersConfig, providerId, modelId } =
     useApp();
   const dialog = useDialog();
+  const toast = useToast();
 
   const { agent, cycleAgent } = useAgentSwitch(
     locationState?.agent ?? DEFAULT_AGENT,
@@ -115,10 +124,78 @@ export function SessionScreen({
     setMessages(loaded);
   }, [cancelGeneration, db, id]);
 
+  const compactHistory = useCallback(
+    async (auto: boolean): Promise<boolean> => {
+      if (abortControllerRef.current) return false;
+      const live = messagesSinceCompaction(messagesRef.current).filter(
+        (m) => m.role === "user" || m.role === "assistant",
+      );
+      if (live.length < 2) {
+        if (!auto) {
+          toast.show({ message: "Nothing to compact yet", variant: "info" });
+        }
+        return false;
+      }
+
+      const sessionId = id;
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+      setIsLoading(true);
+      setActivity("Compacting conversation...");
+      try {
+        const model =
+          modelOverride ??
+          resolveModel({ providerId, modelId, config: providersConfig, env })
+            .model;
+        const summary = await compactConversation({
+          model,
+          messages: messagesRef.current,
+          abortSignal: controller.signal,
+        });
+        if (!summary || controller.signal.aborted || unmountedRef.current) {
+          return false;
+        }
+        const summaryMessage = addMessage(db, {
+          sessionId,
+          role: "system",
+          parts: [{ type: "text", text: summary }],
+          status: "complete",
+        });
+        if (activeSessionIdRef.current === sessionId) {
+          messagesRef.current = [...messagesRef.current, summaryMessage];
+          setMessages(messagesRef.current);
+        }
+        if (!auto) {
+          toast.show({ message: "Conversation compacted", variant: "success" });
+        }
+        return true;
+      } catch (error) {
+        if (!controller.signal.aborted && !unmountedRef.current) {
+          toast.show({
+            message: `Compaction failed: ${error instanceof Error ? error.message : String(error)}`,
+            variant: "error",
+          });
+        }
+        return false;
+      } finally {
+        if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null;
+          setIsLoading(false);
+          setActivity(undefined);
+        }
+      }
+    },
+    [db, env, id, modelId, modelOverride, providerId, providersConfig, toast],
+  );
+
   const sendMessage = useCallback(
     async (text: string) => {
       const trimmed = text.trim();
       if (!trimmed || abortControllerRef.current) return;
+
+      if (shouldCompact({ messages: messagesRef.current, modelId })) {
+        await compactHistory(true);
+      }
 
       const sessionId = id;
       const isFirstMessage = messagesRef.current.length === 0;
@@ -399,6 +476,7 @@ export function SessionScreen({
     },
     [
       agent,
+      compactHistory,
       db,
       dialog,
       env,
@@ -462,6 +540,9 @@ export function SessionScreen({
     agent,
     model: modelId,
     onCycleAgent: cycleAgent,
+    onCompact: () => {
+      void compactHistory(false);
+    },
     onNewConversation: () => {
       cancelGeneration();
       messagesRef.current = [];

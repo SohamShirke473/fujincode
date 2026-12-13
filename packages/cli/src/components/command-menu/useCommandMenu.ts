@@ -11,6 +11,7 @@ export interface UseCommandMenuOptions {
   context: CommandContext;
   disabled?: boolean;
   onExecuted?: () => void;
+  onInsertText?: (text: string) => void;
 }
 
 export function useCommandMenu({
@@ -18,6 +19,7 @@ export function useCommandMenu({
   context,
   disabled = false,
   onExecuted,
+  onInsertText,
 }: UseCommandMenuOptions) {
   const [isOpen, setIsOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -64,10 +66,14 @@ export function useCommandMenu({
   const executeCommand = useCallback(
     async (command: Command) => {
       close();
+      if (command.insertText !== undefined) {
+        onInsertText?.(command.insertText);
+        return;
+      }
       onExecuted?.();
       await command.action?.(context);
     },
-    [close, context, onExecuted],
+    [close, context, onExecuted, onInsertText],
   );
 
   const executeSelected = useCallback(() => {

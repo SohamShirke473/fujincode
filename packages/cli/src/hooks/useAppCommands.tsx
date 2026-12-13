@@ -22,6 +22,7 @@ export interface UseAppCommandsOptions {
   model: string;
   onCycleAgent: () => void;
   onNewConversation?: () => void;
+  onCompact?: () => void;
 }
 
 export function useAppCommands({
@@ -31,6 +32,7 @@ export function useAppCommands({
   model,
   onCycleAgent,
   onNewConversation,
+  onCompact,
 }: UseAppCommandsOptions): CommandContext {
   const renderer = useRenderer();
   const navigate = useNavigate();
@@ -154,6 +156,13 @@ export function useAppCommands({
           children: <ProviderSettings />,
         });
       },
+      compact: () => {
+        if (onCompact) {
+          onCompact();
+        } else {
+          toast.show({ message: "Nothing to compact yet", variant: "info" });
+        }
+      },
       exit: () => renderer.destroy(),
     }),
     [
@@ -173,6 +182,7 @@ export function useAppCommands({
       model,
       onCycleAgent,
       onNewConversation,
+      onCompact,
     ],
   );
 }

@@ -1,14 +1,23 @@
 import type { AgentId } from "@fujincode/shared";
+import {
+  formatInstructionsForPrompt,
+  type InstructionFile,
+} from "../instructions/index.ts";
+import { formatSkillsForPrompt, type Skill } from "../skills/index.ts";
 import { describeShell } from "../tools/shell.ts";
 
 export interface SystemPromptOptions {
   readonly agent: AgentId;
   readonly workspaceRoot: string;
+  readonly skills?: readonly Skill[];
+  readonly instructionFiles?: readonly InstructionFile[];
 }
 
 export function buildSystemPrompt({
   agent,
   workspaceRoot,
+  skills = [],
+  instructionFiles = [],
 }: SystemPromptOptions): string {
   const base = [
     "You are FujinCode, a concise and practical AI coding assistant running inside the user's terminal.",
@@ -18,6 +27,10 @@ export function buildSystemPrompt({
     "Use search_files and read_file to inspect the codebase before making assumptions.",
     "Use web_search and web_fetch when you need external documentation or references.",
   ];
+  const instructionsSection = formatInstructionsForPrompt(instructionFiles);
+  if (instructionsSection) base.push(instructionsSection);
+  const skillsSection = formatSkillsForPrompt(skills);
+  if (skillsSection) base.push(skillsSection);
 
   if (agent === "plan") {
     return [

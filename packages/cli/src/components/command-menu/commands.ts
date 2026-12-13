@@ -26,6 +26,14 @@ export const COMMANDS: Command[] = [
     },
   },
   {
+    name: "compact",
+    description: "Summarize the conversation to free up context",
+    value: "/compact",
+    action: (ctx) => {
+      ctx.compact();
+    },
+  },
+  {
     name: "model",
     description: "Switch the active AI model",
     value: "/model",

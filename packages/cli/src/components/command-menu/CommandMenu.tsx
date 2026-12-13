@@ -73,6 +73,7 @@ export function CommandMenu({
                 }
               >
                 <text
+                  flexShrink={0}
                   fg={isSelected ? colors.selectionFg : colors.text}
                   attributes={
                     isSelected ? TextAttributes.BOLD : TextAttributes.NONE
@@ -80,7 +81,11 @@ export function CommandMenu({
                 >
                   {`${isSelected ? "▶" : " "} ${cmd.value.padEnd(maxCommandWidth)}`}
                 </text>
-                <text fg={isSelected ? colors.accentMuted : colors.textMuted}>
+                <text
+                  flexShrink={1}
+                  wrapMode="none"
+                  fg={isSelected ? colors.accentMuted : colors.textMuted}
+                >
                   {cmd.description}
                 </text>
               </box>
