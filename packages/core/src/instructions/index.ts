@@ -49,9 +49,10 @@ export async function discoverInstructions(
   while (true) {
     dirs.unshift(dir);
     if (
-      await Bun.file(join(dir, ".git"))
-        .exists()
-        .catch(() => false)
+      await stat(join(dir, ".git")).then(
+        () => true,
+        () => false,
+      )
     )
       break;
     const parent = dirname(dir);
